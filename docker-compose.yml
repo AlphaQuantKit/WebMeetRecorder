@@ -1,0 +1,34 @@
+services:
+  zoomy:
+    image: ${RECORDER_IMAGE:-zoomy-zoomy:latest}
+    build:
+      context: .
+      dockerfile: app/Dockerfile
+    container_name: zoomy
+    restart: unless-stopped
+
+    env_file:
+      - .env
+
+    entrypoint:
+      - /bin/bash
+      - /app/entrypoint.sh
+
+    ports:
+      - "0.0.0.0:8080:8080"
+
+    volumes:
+      - ./recordings:/recordings
+      - ./auth:/auth
+      - ./certs:/certs
+      - ./data:/data
+      - ./VERSION:/app/VERSION:ro
+      - ./app/server.py:/app/server.py:ro
+      - ./app/recorder.py:/app/recorder.py:ro
+      - ./app/scheduler.py:/app/scheduler.py:ro
+      - ./app/tls_server.py:/app/tls_server.py:ro
+      - ./app/zoom_auth.py:/app/zoom_auth.py:ro
+      - ./app/static:/app/static:ro
+      - ./app/entrypoint.sh:/app/entrypoint.sh:ro
+
+    shm_size: "2gb"

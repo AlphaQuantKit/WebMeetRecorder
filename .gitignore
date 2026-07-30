@@ -1,0 +1,31 @@
+# secrets
+.env
+.DS_Store
+app/*.tar.gz
+auth/*
+!auth/.gitkeep
+certs/*
+!certs/.gitkeep
+data/*
+!data/.gitkeep
+
+# recordings output — keep the placeholder
+recordings/*
+!recordings/.gitkeep
+
+# recorder runtime logs
+recordings/logs/
+
+# filebrowser runtime DB
+filebrowser/filebrowser.db
+
+# python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.venv/
+venv/
+
+# claude code local settings
+.claude/

@@ -1,0 +1,12 @@
+.git
+.github
+.env
+.DS_Store
+**/__pycache__/
+**/*.py[cod]
+**/*.tar.gz
+auth/
+certs/
+data/
+recordings/
+tests/

@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1220">
+  <meta name="description" content="自托管网页会议录制控制台">
+  <title>{{APP_NAME}} · 会议录制</title>
+  <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="返回控制台首页">
+        <span class="brand-mark" aria-hidden="true">W</span>
+        <span>
+          <span class="eyebrow">SELF-HOSTED RECORDER</span>
+          <strong>{{APP_NAME}}</strong>
+        </span>
+      </a>
+      <div id="headerStatus" class="status-pill status-idle">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span id="headerStatusText">正在连接</span>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div>
+          <p class="eyebrow">MEETING CAPTURE CONSOLE</p>
+          <h1>让网页会议录制<br><span>清晰、稳定、可控。</span></h1>
+        </div>
+        <p class="hero-copy">
+          直接进入 Zoom Web Client，捕获虚拟显示器与会议音频。
+          支持登录态、实时画面和失败诊断。
+        </p>
+      </section>
+
+      <div class="dashboard-grid">
+        <div class="main-column">
+          <section id="statusCard" class="card status-card status-idle" aria-labelledby="statusHeading">
+            <div class="card-heading">
+              <div>
+                <p class="section-kicker">LIVE SESSION</p>
+                <h2 id="statusHeading">当前任务</h2>
+              </div>
+              <span id="statusBadge" class="badge badge-neutral">空闲</span>
+            </div>
+
+            <div class="status-lead">
+              <div class="status-signal" aria-hidden="true"><span></span></div>
+              <div>
+                <h3 id="statusTitle">等待新任务</h3>
+                <p id="statusMessage">填写会议链接后即可开始录制。</p>
+              </div>
+            </div>
+
+            <div class="metrics" aria-label="当前录制指标">
+              <div class="metric">
+                <span>已运行</span>
+                <strong id="metricDuration">0m00s</strong>
+              </div>
+              <div class="metric">
+                <span>文件大小</span>
+                <strong id="metricSize">—</strong>
+              </div>
+              <div class="metric">
+                <span>封装格式</span>
+                <strong id="metricFormat">—</strong>
+              </div>
+            </div>
+
+            <dl class="session-details">
+              <div><dt>名称</dt><dd id="detailName">—</dd></div>
+              <div><dt>开始时间</dt><dd id="detailStarted">—</dd></div>
+              <div class="detail-wide"><dt>会议链接</dt><dd id="detailUrl" class="breakable">—</dd></div>
+              <div class="detail-wide"><dt>输出文件</dt><dd id="detailOutput" class="breakable">—</dd></div>
+            </dl>
+
+            <div class="button-row">
+              <button id="liveScreenshotButton" class="button button-secondary" type="button" disabled>
+                <span aria-hidden="true">⌗</span> 获取实时画面
+              </button>
+              <button id="stopButton" class="button button-danger" type="button" disabled>
+                <span aria-hidden="true">■</span> 停止任务
+              </button>
+              <a id="currentDownload" class="button button-ghost" href="#" hidden>下载本次录像</a>
+            </div>
+            <p id="liveScreenshotMeta" class="inline-note" aria-live="polite"></p>
+            <div id="failureScreenshot" class="failure-link"></div>
+
+            <figure id="livePreview" class="live-preview" hidden>
+              <img id="liveScreenshotImage" alt="当前虚拟显示器实时画面">
+              <figcaption>这是服务器虚拟显示器的即时画面，可能包含浏览器顶部区域。</figcaption>
+            </figure>
+
+            <details class="technical-details">
+              <summary>查看原始状态数据</summary>
+              <pre id="rawStatus">读取中...</pre>
+            </details>
+          </section>
+
+          <section class="card" aria-labelledby="recordHeading">
+            <div class="card-heading">
+              <div>
+                <p class="section-kicker">NEW RECORDING</p>
+                <h2 id="recordHeading">创建录制任务</h2>
+              </div>
+              <span class="badge badge-accent">Zoom Web</span>
+            </div>
+
+            <form id="recordingForm">
+              <label class="field field-wide">
+                <span>Zoom 会议或 Webinar 链接</span>
+                <input id="url" name="url" type="url" required autocomplete="off"
+                       placeholder="https://company.zoom.us/w/… 或 /j/…">
+                <small>支持 Zoom 子域，完整保留 tk、pwd 等邀请参数。</small>
+              </label>
+
+              <div class="form-grid">
+                <label class="field">
+                  <span>录制名称</span>
+                  <input id="name" name="name" autocomplete="off" placeholder="例如：项目双周会">
+                </label>
+                <label class="field">
+                  <span>录像格式</span>
+                  <select id="recordingFormat" name="format">
+                    <option value="mkv" selected>MKV · 推荐，耐异常中断</option>
+                    <option value="mp4">MP4 · 分片模式</option>
+                  </select>
+                </label>
+              </div>
+
+              <label class="check-field schedule-toggle field-wide">
+                <input id="scheduleEnabled" name="schedule_enabled" type="checkbox">
+                <span>
+                  <strong>定时入会并录制</strong>
+                  <small>设置会议时间和提前量，到点后服务器会自动进入会议并开始录制。</small>
+                </span>
+              </label>
+
+              <div id="scheduleFields" class="schedule-fields" hidden>
+                <div class="form-grid">
+                  <label class="field">
+                    <span>会议开始时间</span>
+                    <input id="scheduleStartAt" name="start_at" type="datetime-local">
+                  </label>
+                  <div class="field">
+                    <span>提前进入</span>
+                    <div class="advance-input">
+                      <input id="scheduleAdvance" name="advance" type="number" min="0" max="10080" value="10" inputmode="numeric">
+                      <select id="scheduleAdvanceUnit" aria-label="提前进入时间单位">
+                        <option value="1" selected>分钟</option>
+                        <option value="60">小时</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+                <p id="schedulePreview" class="schedule-preview">请选择会议时间。</p>
+              </div>
+
+              <details class="advanced-options">
+                <summary>入会与诊断选项</summary>
+                <div class="form-grid advanced-grid">
+                  <label class="field">
+                    <span>入会显示名称</span>
+                    <input id="guest" name="guest_name" value="{{DEFAULT_GUEST}}" maxlength="80">
+                  </label>
+                  <label class="field">
+                    <span>会议密码</span>
+                    <input id="password" name="password" type="password" autocomplete="off"
+                           placeholder="链接含 pwd 时无需填写">
+                  </label>
+                  <label class="check-field field-wide">
+                    <input id="debug" name="debug" type="checkbox">
+                    <span>
+                      <strong>Debug 操作截图</strong>
+                      <small>保存页面加载和关键操作前后的截图，便于定位入会失败。</small>
+                    </span>
+                  </label>
+                </div>
+              </details>
+
+              <button id="startButton" class="button button-primary button-large" type="submit">
+                <span aria-hidden="true">●</span> 开始录制
+              </button>
+            </form>
+          </section>
+        </div>
+
+        <aside class="side-column">
+          <section class="card auth-card" aria-labelledby="authHeading">
+            <div class="card-heading">
+              <div>
+                <p class="section-kicker">ZOOM SESSION</p>
+                <h2 id="authHeading">登录态</h2>
+              </div>
+              <span id="authBadge" class="badge badge-neutral">读取中</span>
+            </div>
+
+            <div id="authStatus" class="auth-status" aria-live="polite">
+              <span class="auth-icon" aria-hidden="true">◇</span>
+              <div><strong>正在检查</strong><p>读取服务器 Cookie 状态…</p></div>
+            </div>
+            <div id="authTransportWarning" class="notice notice-warning" hidden></div>
+
+            <label class="upload-field" for="authFile">
+              <span>选择 Cookie Editor JSON</span>
+              <small>仅接受 Zoom 域名 Cookie，最大 512 KiB</small>
+              <input id="authFile" type="file" accept=".json,application/json" disabled>
+            </label>
+
+            <div class="stacked-actions">
+              <button id="authUpload" class="button button-secondary" type="button" disabled>上传或替换</button>
+              <button id="authDelete" class="button button-text-danger" type="button" disabled>删除服务器登录态</button>
+            </div>
+
+            <p class="security-note">
+              Cookie 等同于账号凭据。请仅通过 HTTPS 上传，并在导入后删除本地导出文件。
+            </p>
+          </section>
+
+          <section class="card compact-card">
+            <p class="section-kicker">CAPTURE PROFILE</p>
+            <h2>录制参数</h2>
+            <ul class="profile-list">
+              <li><span>画面</span><strong>1920×1200 · 24 FPS</strong></li>
+              <li><span>视频</span><strong>H.264 · CRF 26</strong></li>
+              <li><span>音频</span><strong>AAC · 128 kbps</strong></li>
+              <li><span>来源</span><strong>网页画面 + 系统声音</strong></li>
+            </ul>
+          </section>
+        </aside>
+      </div>
+
+      <section class="card schedules-card" aria-labelledby="schedulesHeading">
+        <div class="card-heading">
+          <div>
+            <p class="section-kicker">AUTOMATION</p>
+            <h2 id="schedulesHeading">定时任务 <span id="scheduleCount" class="count">0</span></h2>
+          </div>
+          <button id="refreshSchedulesButton" class="icon-button" type="button" title="刷新定时任务" aria-label="刷新定时任务">↻</button>
+        </div>
+        <div id="schedules" class="schedule-list" aria-live="polite">
+          <div class="empty-state">正在读取定时任务…</div>
+        </div>
+      </section>
+
+      <section class="card recordings-card" aria-labelledby="recordingsHeading">
+        <div class="card-heading">
+          <div>
+            <p class="section-kicker">ARCHIVE</p>
+            <h2 id="recordingsHeading">录像文件 <span id="recordingCount" class="count">0</span></h2>
+          </div>
+          <button id="refreshFilesButton" class="icon-button" type="button" title="刷新录像列表" aria-label="刷新录像列表">↻</button>
+        </div>
+        <div id="files" class="recording-list" aria-live="polite">
+          <div class="empty-state">正在读取录像列表…</div>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <span>{{APP_NAME}}</span>
+      <span>v{{APP_VERSION}} · 数据保存在你自己的服务器上</span>
+    </footer>
+  </div>
+
+  <div id="toastRegion" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+  <script src="/assets/app.js" defer></script>
+</body>
+</html>

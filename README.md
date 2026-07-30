@@ -1,0 +1,175 @@
+# WebMeet Recorder
+
+WebMeet Recorder 是一个自托管的网页会议录制服务。它通过 Playwright 进入 Zoom Web Client，使用 Xvfb、PulseAudio 与 FFmpeg 捕获会议画面和系统声音，并提供带登录态管理、定时入会、实时截图及录像下载的网页控制台。
+
+> 本项目不是 Zoom 官方产品，也不隶属于或代表 Zoom Video Communications, Inc.。请只录制你有权参加和录制的会议，并遵守所在地法律及会议参与者的知情同意要求。
+
+## 功能
+
+- 支持 Zoom 子域下的 `/j/<meeting-id>` 与 `/w/<webinar-id>` 链接
+- 完整保留 Webinar `tk`、会议 `pwd` 等邀请参数
+- 支持 Cookie Editor JSON 登录态导入、替换与删除
+- 支持立即录制和定时录制，可设置会议时间及提前入会分钟/小时
+- 定时任务持久化，服务重启后自动恢复等待
+- 录制 Zoom 网页画面和 PulseAudio 系统输出声音
+- 支持 MKV 和 fragmented MP4
+- 支持任务状态、实时截图、失败截图、Debug 操作截图及录像下载
+- 自带 Basic Auth，可自动生成持久化自签名 TLS 证书
+- 使用根目录 `VERSION` 管理版本；版本变更后 GitHub Actions 自动发布 Release 与 GHCR 镜像
+
+## 界面与录制参数
+
+网页控制台提供当前任务、录制表单、Zoom 登录态、定时任务和录像归档五个区域，并针对手机与桌面浏览器做了响应式适配。
+
+默认采集参数：
+
+| 项目 | 参数 |
+|---|---|
+| 虚拟显示器 | 1920×1200×24 bit |
+| 帧率 | 24 FPS |
+| 视频 | H.264、CRF 26、veryfast、yuv420p |
+| 音频 | PulseAudio 系统输出、AAC 128 kbps |
+| 默认格式 | MKV |
+
+正式录像会动态裁掉 Chromium 顶部区域，因此成品高度通常接近 1080 像素；实时截图和 Debug 截图保留完整的 1920×1200 虚拟屏幕。
+
+## 快速开始
+
+完整步骤见 [部署文档](docs/DEPLOYMENT.md)。准备公共仓库时请先阅读 [安全发布文档](docs/PUBLISHING.md)，不要直接推送包含旧演示文件的历史。
+
+```bash
+cp .env.example .env
+# 编辑 .env，至少设置 WEB_PASSWORD 与 WEB_TLS_HOST
+
+docker compose build
+docker compose up -d
+docker compose logs -f zoomy
+```
+
+已有 `zoomy-zoomy:latest` 本地镜像的服务器可以继续复用旧镜像，不需要重新构建：
+
+```bash
+docker compose up -d --no-build --force-recreate
+```
+
+默认访问地址为：
+
+```text
+https://<服务器公网 IP 或域名>:8080
+```
+
+## 定时入会
+
+创建任务时启用“定时入会并录制”，填写：
+
+1. Zoom 会议或 Webinar 链接；
+2. 会议开始时间；
+3. 提前进入数值与单位；
+4. 录制名称、格式和可选入会参数。
+
+浏览器会把本地时间转换为带时区的 ISO 时间发送给服务器。例如会议时间是 10:00、提前 30 分钟，服务会在 09:30 自动启动浏览器并进入会议。若此时已有录制任务，计划会保留并在录制器空闲后执行。
+
+定时任务保存在 `/data/schedules.json`，采用原子写入和 `0600` 权限。API 不回显单独填写的会议密码，但会议链接本身会按原样显示。
+
+## Zoom 登录态
+
+1. 在本地 Chrome 或 Edge 登录本人有权使用的 Zoom 账号。
+2. 打开目标 Zoom 子域，例如 `https://example.zoom.us/`。
+3. 使用可信的 Cookie Editor，选择 **Export → JSON**。
+4. 通过本服务的 HTTPS 控制台上传 JSON。
+5. 确认显示有效 Cookie 数量后删除本地导出文件。
+
+Cookie 文件等同于账号凭据。它保存在 `/auth/zoom-cookies.json`，不会被状态 API 回显，也已被 Git 和 Docker 构建上下文排除。
+
+## 项目结构
+
+```text
+webmeet-recorder/
+├── app/
+│   ├── static/           # 独立 HTML、CSS、JavaScript
+│   ├── server.py         # Web/API 与任务编排
+│   ├── recorder.py       # Playwright、Xvfb、PulseAudio、FFmpeg
+│   ├── scheduler.py      # 定时任务持久化与到点执行
+│   ├── tls_server.py     # 独立线程 TLS 握手与超时保护
+│   ├── zoom_auth.py      # Zoom URL 与 Cookie 管理
+│   ├── entrypoint.sh
+│   └── Dockerfile
+├── docs/DEPLOYMENT.md
+├── docs/PUBLISHING.md
+├── tests/
+├── .github/workflows/
+├── VERSION
+├── docker-compose.yml
+└── .env.example
+```
+
+Compose 中仍保留 `zoomy` 服务名、容器名以及 `zoomy-zoomy:latest` 的兼容默认值，确保已有服务器可以原地更新。产品名称、页面和新镜像发布名称均使用 WebMeet Recorder。
+
+## 版本与自动发布
+
+根目录 `VERSION` 使用语义化版本，例如：
+
+```text
+1.1.0
+```
+
+向 `main` 或 `master` 推送包含 `VERSION` 变更的提交后，Release 工作流会：
+
+1. 校验语义化版本并确认 `v<version>` 尚不存在；
+2. 运行 Python 测试、语法检查、前端 JavaScript 检查和 Compose 校验；
+3. 构建容器并推送 `ghcr.io/<owner>/<repo>:<version>` 与 `:latest`；
+4. 创建 `v<version>` GitHub Release，并自动生成 Release Notes。
+
+没有修改 `VERSION` 的普通提交不会发布新版本。详细发布和回滚方法见 [部署文档](docs/DEPLOYMENT.md#升级回滚与发布)。
+
+## API
+
+除 `/health` 外，所有端点均受 Basic Auth 保护。
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| `GET` | `/health` | 健康状态与版本 |
+| `GET` | `/api/status` | 当前录制状态 |
+| `POST` | `/api/start` | 立即启动录制 |
+| `POST` | `/api/stop` | 停止当前录制 |
+| `GET` | `/api/schedules` | 定时任务列表 |
+| `POST` | `/api/schedules` | 创建定时任务 |
+| `DELETE` | `/api/schedules?id=...` | 删除非运行中的定时任务 |
+| `GET` | `/api/recordings` | 录像列表 |
+| `GET` | `/api/download?path=...` | 下载录像或查看失败截图 |
+| `GET` | `/api/screenshot` | 获取当前虚拟显示器截图 |
+| `GET` | `/api/auth/status` | Zoom Cookie 非敏感摘要 |
+| `POST` | `/api/auth/cookies` | 通过 HTTPS 上传 Cookie JSON |
+| `DELETE` | `/api/auth/cookies` | 通过 HTTPS 删除登录态 |
+
+## 开发检查
+
+```bash
+python -m unittest discover -s tests -v
+python -m py_compile app/recorder.py app/server.py app/scheduler.py app/tls_server.py app/zoom_auth.py
+node --check app/static/app.js
+docker compose config --quiet
+```
+
+## 安全与隐私
+
+以下内容不会进入 Git 或容器构建上下文：
+
+- `.env`
+- `auth/` 下的 Cookie
+- `certs/` 下的私钥和证书
+- `data/` 下的定时任务数据
+- `recordings/` 下的录像、日志与截图
+- 本地 rootfs、Python 缓存和编辑器文件
+
+公开仓库前仍建议执行一次：
+
+```bash
+git status --short
+git grep -nE '公网IP|真实会议号|真实令牌|真实密码'
+```
+
+不要把带 `tk`、`pwd` 的真实会议链接粘贴到 Issue、日志附件或公开截图中。
+
+# Reference
+- [Zoomy](https://github.com/irchamaji/zoomy)
