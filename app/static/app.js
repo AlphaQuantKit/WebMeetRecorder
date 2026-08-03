@@ -350,6 +350,7 @@ async function startRecording(event) {
       name: byId("name").value.trim(),
       guest_name: byId("guest").value.trim(),
       debug: byId("debug").checked,
+      auto_stop_on_end: byId("autoStopOnEnd").checked,
       format: byId("recordingFormat").value
     };
 
@@ -475,7 +476,7 @@ function renderSchedules(items) {
     const join = document.createElement("strong");
     join.textContent = `入会 ${formatDate(item.join_at)}`;
     const start = document.createElement("span");
-    start.textContent = `会议 ${formatDate(item.start_at)} · 提前 ${item.advance_minutes || 0} 分钟`;
+    start.textContent = `会议 ${formatDate(item.start_at)} · 提前 ${item.advance_minutes || 0} 分钟 · ${item.auto_stop_on_end !== false ? "自动结束" : "手动停止"}`;
     time.append(join, start);
 
     const actions = document.createElement("div");

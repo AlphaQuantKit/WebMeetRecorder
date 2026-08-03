@@ -42,6 +42,12 @@ class TextPage:
         return self.text
 
 
+class FramedTextPage(TextPage):
+    def __init__(self, url, text, frame_texts):
+        super().__init__(url, text)
+        self.frames = [TextPage(url, value) for value in frame_texts]
+
+
 class NamedControl:
     def __init__(self, exists, events, label):
         self.exists = exists
@@ -206,6 +212,49 @@ class RecorderZoomTests(unittest.IsolatedAsyncioTestCase):
             )
         )
         self.assertIn("重新导出并上传 Cookie", message)
+
+    async def test_zoom_end_prompt_is_detected_inside_frame(self):
+        recorder = recorder_module.ZoomRecorder()
+        reason = await recorder._zoom_meeting_end_reason(
+            FramedTextPage(
+                "https://example.zoom.us/wc/123456789/join",
+                "Zoom meeting",
+                ("会议已由主持人结束",),
+            )
+        )
+        self.assertEqual("会议已由主持人结束", reason)
+
+    async def test_zoom_end_prompt_stops_when_auto_stop_is_enabled(self):
+        recorder = recorder_module.ZoomRecorder(auto_stop_on_end=True)
+        await recorder._watch_meeting(
+            TextPage(
+                "https://example.zoom.us/wc/123456789/join",
+                "The host has ended the meeting",
+            )
+        )
+        self.assertFalse(recorder._stop_event.is_set())
+        self.assertFalse(recorder._meeting_end_detected)
+
+    async def test_zoom_end_prompt_waits_for_manual_stop_when_disabled(self):
+        reasons = []
+        recorder = None
+
+        async def on_meeting_ended(reason):
+            reasons.append(reason)
+            recorder._stop_event.set()
+
+        recorder = recorder_module.ZoomRecorder(
+            auto_stop_on_end=False,
+            on_meeting_ended=on_meeting_ended,
+        )
+        await recorder._watch_meeting(
+            TextPage(
+                "https://example.zoom.us/wc/123456789/join",
+                "主持人已结束会议",
+            )
+        )
+        self.assertEqual(["主持人已结束会议"], reasons)
+        self.assertTrue(recorder._meeting_end_detected)
 
     async def test_chinese_browser_join_button_is_clicked(self):
         recorder = recorder_module.ZoomRecorder()

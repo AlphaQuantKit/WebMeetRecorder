@@ -31,6 +31,22 @@ DEFAULT_RECORDING_FORMAT = os.environ.get(
 if DEFAULT_RECORDING_FORMAT not in {"mkv", "mp4"}:
     DEFAULT_RECORDING_FORMAT = "mkv"
 
+ZOOM_MEETING_END_PHRASES = (
+    "been ended by host",
+    "been ended by the host",
+    "the host has ended the meeting",
+    "host has ended the meeting",
+    "meeting has ended",
+    "meeting is ended",
+    "this meeting has ended",
+    "removed from this meeting",
+    "主持人已结束会议",
+    "会议已由主持人结束",
+    "此会议已结束",
+    "会议已结束",
+    "已被移出会议",
+)
+
 # ── Audio-wait settings ───────────────────────────────────────────────────────
 # How long (seconds) to wait for audio before starting the recording anyway.
 # Set to 0 to disable the feature and start FFmpeg immediately on join.
@@ -169,11 +185,13 @@ class ZoomRecorder:
         meeting_password: Optional[str] = None,
         debug: Optional[bool] = None,
         recording_format: str = DEFAULT_RECORDING_FORMAT,
+        auto_stop_on_end: bool = True,
         on_started: Optional[Callback] = None,
         on_stopped: Optional[Callback] = None,
         on_error: Optional[Callback] = None,
         on_dialog: Optional[Callback] = None,
         on_waiting: Optional[Callback] = None,
+        on_meeting_ended: Optional[Callback] = None,
     ):
         self.display = display
         self.sink = sink
@@ -184,17 +202,20 @@ class ZoomRecorder:
         self.recording_format = recording_format.strip().lower()
         if self.recording_format not in {"mkv", "mp4"}:
             raise ValueError("录制格式只支持 mkv 或 mp4")
+        self.auto_stop_on_end = bool(auto_stop_on_end)
         self.on_started = on_started
         self.on_stopped = on_stopped
         self.on_error = on_error
         self.on_dialog = on_dialog
         self.on_waiting = on_waiting
+        self.on_meeting_ended = on_meeting_ended
         self.is_recording = False
         self.current_url: Optional[str] = None
         self.output_path: Optional[Path] = None
         self._start_time: Optional[float] = None
         self._started_at: Optional[datetime] = None
         self._auto_ended = False
+        self._meeting_end_detected = False
         self._ffmpeg: Optional[subprocess.Popen] = None
         self._ffmpeg_log = None
         self._stop_event = asyncio.Event()
@@ -228,6 +249,7 @@ class ZoomRecorder:
         self._stop_event.clear()
         self._session_errored = False
         self._auto_ended = False
+        self._meeting_end_detected = False
         self.failure_screenshot_path = None
         self._debug_screenshot_index = 0
         self._start_time = time.monotonic()
@@ -423,6 +445,7 @@ class ZoomRecorder:
                     "duration_seconds": elapsed,
                     "started_at": self._started_at.isoformat() if self._started_at else None,
                     "format": self.recording_format,
+                    "auto_stop_on_end": self.auto_stop_on_end,
                 }
                 try:
                     meta_path = self.output_path.parent / ".metadata.json"
@@ -1250,18 +1273,38 @@ class ZoomRecorder:
         await self._screenshot(page, "meeting_ready")
         return page
 
+    async def _zoom_meeting_end_reason(self, page: Page) -> Optional[str]:
+        """Return a visible Zoom end-state phrase from the page or its frames."""
+        frames = list(getattr(page, "frames", ()) or ())
+        sources = frames or [page]
+        for source in sources:
+            try:
+                text = await source.evaluate(
+                    "document.body ? document.body.innerText : ''"
+                )
+            except Exception:
+                continue
+            normalized = str(text or "").casefold()
+            for phrase in ZOOM_MEETING_END_PHRASES:
+                if phrase.casefold() in normalized:
+                    return phrase
+        return None
+
+    async def _notify_manual_end(self, reason: str) -> None:
+        if self._meeting_end_detected:
+            return
+        self._meeting_end_detected = True
+        logger.info(
+            "Meeting end detected but automatic stop is disabled: '%s'",
+            reason,
+        )
+        if self.on_meeting_ended:
+            try:
+                await self.on_meeting_ended(reason)
+            except Exception:
+                logger.exception("on_meeting_ended callback failed")
+
     async def _watch_meeting(self, page: Page) -> None:
-        ended_substrings = [
-            "been ended by host",
-            "been ended by the host",
-            "meeting has ended",
-            "meeting is ended",
-            "host has ended",
-            "removed from this meeting",
-            "主持人已结束会议",
-            "会议已结束",
-            "已被移出会议",
-        ]
         while not self._stop_event.is_set():
             try:
                 # FFmpeg health check — if process exited, encoding stopped
@@ -1277,27 +1320,34 @@ class ZoomRecorder:
                 if page.is_closed():
                     logger.info("Page closed — stopping")
                     return
-                visible_text = (await page.evaluate("document.body.innerText")).lower()
-                for phrase in ended_substrings:
-                    if phrase in visible_text:
-                        logger.info("Meeting ended detected: '%s'", phrase)
+                end_reason = await self._zoom_meeting_end_reason(page)
+                if end_reason:
+                    if self.auto_stop_on_end:
+                        logger.info("Meeting ended detected: '%s'", end_reason)
                         return
-                failure = await self._zoom_failure_message(page)
-                if failure:
-                    self._session_errored = True
-                    logger.warning("Zoom meeting failed after join: %s", failure)
-                    if self.on_error:
-                        await self.on_error(failure)
-                    return
+                    await self._notify_manual_end(end_reason)
+
+                if not self._meeting_end_detected:
+                    failure = await self._zoom_failure_message(page)
+                    if failure:
+                        self._session_errored = True
+                        logger.warning("Zoom meeting failed after join: %s", failure)
+                        if self.on_error:
+                            await self.on_error(failure)
+                        return
                 if "zoom.us/wc" not in page.url:
-                    logger.info(
-                        "Left meeting URL: %s",
-                        page.url,
+                    if self.auto_stop_on_end:
+                        logger.info("Left meeting URL: %s", page.url)
+                        return
+                    await self._notify_manual_end(
+                        "页面已离开 Zoom Web Client"
                     )
-                    return
             except Exception as e:
                 logger.debug("Watch loop iteration error (will retry): %s", e)
-            await self._dismiss_blocking_dialogs(page)
+            if not self._meeting_end_detected:
+                await self._dismiss_blocking_dialogs(page)
+            if self._stop_event.is_set():
+                break
             await asyncio.sleep(3)
 
     def _build_vf(self, chrome_height: int) -> Optional[str]:

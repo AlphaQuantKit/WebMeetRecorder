@@ -31,6 +31,7 @@ class ScheduleStoreTests(unittest.TestCase):
             "password": "secret-passcode",
             "debug": False,
             "recording_format": "mkv",
+            "auto_stop_on_end": True,
         }
         values.update(overrides)
         return self.store.create(**values)
@@ -38,6 +39,7 @@ class ScheduleStoreTests(unittest.TestCase):
     def test_schedule_is_persisted_without_echoing_password(self):
         created = self.create()
         self.assertTrue(created["has_password"])
+        self.assertTrue(created["auto_stop_on_end"])
         self.assertNotIn("password", created)
         listed = ScheduleStore(self.path).list_public()
         self.assertEqual(created["id"], listed[0]["id"])
@@ -55,6 +57,12 @@ class ScheduleStoreTests(unittest.TestCase):
         self.assertIsNotNone(due)
         self.assertEqual(created["id"], due["id"])
         self.assertEqual("secret-passcode", due["password"])
+
+    def test_manual_stop_mode_is_persisted(self):
+        created = self.create(auto_stop_on_end=False)
+        self.assertFalse(created["auto_stop_on_end"])
+        listed = ScheduleStore(self.path).list_public()
+        self.assertFalse(listed[0]["auto_stop_on_end"])
 
     def test_interrupted_running_schedule_recovers_after_restart(self):
         created = self.create()

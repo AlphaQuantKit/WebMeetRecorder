@@ -135,6 +135,7 @@ class ScheduleStore:
         password: str,
         debug: bool,
         recording_format: str,
+        auto_stop_on_end: bool = True,
     ) -> dict[str, Any]:
         meeting_time = parse_datetime(start_at)
         if meeting_time <= utc_now():
@@ -163,6 +164,7 @@ class ScheduleStore:
             "password": password,
             "debug": bool(debug),
             "format": recording_format,
+            "auto_stop_on_end": bool(auto_stop_on_end),
             "start_at": iso_utc(meeting_time),
             "join_at": iso_utc(join_time),
             "advance_minutes": advance_minutes,

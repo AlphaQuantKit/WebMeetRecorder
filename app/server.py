@@ -105,6 +105,8 @@ class Manager:
             "duration": "0m00s",
             "size": "—",
             "format": None,
+            "auto_stop_on_end": True,
+            "meeting_end_detected": False,
             "failure_screenshot": None,
         }
 
@@ -133,6 +135,7 @@ class Manager:
         password: str,
         debug: bool,
         recording_format: str,
+        auto_stop_on_end: bool = True,
     ):
         async with self.lock:
             if self.task and not self.task.done():
@@ -212,6 +215,16 @@ class Manager:
                     ),
                 )
 
+            async def meeting_ended(reason: str):
+                self.set(
+                    status="recording",
+                    message=(
+                        "检测到会议结束，自动停止已关闭；"
+                        "请在确认后手动停止录制"
+                    ),
+                    meeting_end_detected=True,
+                )
+
             recording_name = clean_name(name)
 
             self.recorder = ZoomRecorder(
@@ -229,10 +242,12 @@ class Manager:
                 ),
                 debug=debug,
                 recording_format=recording_format,
+                auto_stop_on_end=auto_stop_on_end,
                 on_started=started,
                 on_stopped=stopped,
                 on_error=failed,
                 on_waiting=waiting,
+                on_meeting_ended=meeting_ended,
             )
 
             self.set(
@@ -245,6 +260,8 @@ class Manager:
                 size="—",
                 debug=debug,
                 format=recording_format,
+                auto_stop_on_end=auto_stop_on_end,
+                meeting_end_detected=False,
                 failure_screenshot=None,
                 started_at=datetime.now().isoformat(
                     timespec="seconds"
@@ -388,8 +405,9 @@ async def run_schedule_loop():
                     due.get("name", ""),
                     due.get("guest_name", DEFAULT_GUEST),
                     due.get("password", ""),
-                    bool(due.get("debug", False)),
+                    bool(due.get("debug", True)),
                     due.get("format", "mkv"),
+                    bool(due.get("auto_stop_on_end", True)),
                 )
                 task = manager.task
                 if task:
@@ -878,9 +896,12 @@ class Handler(BaseHTTPRequestHandler):
                     password=str(
                         payload.get("password", "")
                     ).strip(),
-                    debug=bool(payload.get("debug", False)),
+                    debug=bool(payload.get("debug", True)),
                     recording_format=str(
                         payload.get("format", "mkv")
+                    ),
+                    auto_stop_on_end=bool(
+                        payload.get("auto_stop_on_end", True)
                     ),
                 )
                 self.send_json(201, result)
@@ -919,13 +940,19 @@ class Handler(BaseHTTPRequestHandler):
                             bool(
                                 payload.get(
                                     "debug",
-                                    False,
+                                    True,
                                 )
                             ),
                             str(
                                 payload.get(
                                     "format",
                                     "mkv",
+                                )
+                            ),
+                            bool(
+                                payload.get(
+                                    "auto_stop_on_end",
+                                    True,
                                 )
                             ),
                         ),

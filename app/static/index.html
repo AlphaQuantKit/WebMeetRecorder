@@ -132,6 +132,14 @@
                 </label>
               </div>
 
+              <label class="check-field field-wide">
+                <input id="autoStopOnEnd" name="auto_stop_on_end" type="checkbox" checked>
+                <span>
+                  <strong>会议结束后自动停止</strong>
+                  <small>识别主持人结束会议、会议已结束或被移出后安全保存录像；关闭后需在当前任务中手动停止。</small>
+                </span>
+              </label>
+
               <label class="check-field schedule-toggle field-wide">
                 <input id="scheduleEnabled" name="schedule_enabled" type="checkbox">
                 <span>
@@ -173,7 +181,7 @@
                            placeholder="链接含 pwd 时无需填写">
                   </label>
                   <label class="check-field field-wide">
-                    <input id="debug" name="debug" type="checkbox">
+                    <input id="debug" name="debug" type="checkbox" checked>
                     <span>
                       <strong>Debug 操作截图</strong>
                       <small>保存页面加载和关键操作前后的截图，便于定位入会失败。</small>

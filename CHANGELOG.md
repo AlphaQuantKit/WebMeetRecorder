@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.0
+
+- Add a per-recording switch for automatic stop when a Zoom meeting ends.
+- Detect common Chinese and English meeting-ended prompts across the main page
+  and embedded frames.
+- Persist the automatic/manual stop choice for scheduled recordings and show it
+  in the web console.
+- Enable Debug operation screenshots by default for new recordings.
+
 ## 1.0.1
 
 - Prevent incomplete TLS clients and public port scanners from blocking the
