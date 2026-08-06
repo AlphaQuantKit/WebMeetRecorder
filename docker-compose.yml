@@ -24,6 +24,8 @@ services:
       - ./data:/data
       - ./VERSION:/app/VERSION:ro
       - ./app/server.py:/app/server.py:ro
+      - ./app/cookie_keepalive.py:/app/cookie_keepalive.py:ro
+      - ./app/media_store.py:/app/media_store.py:ro
       - ./app/recorder.py:/app/recorder.py:ro
       - ./app/scheduler.py:/app/scheduler.py:ro
       - ./app/tls_server.py:/app/tls_server.py:ro

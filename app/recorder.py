@@ -8,7 +8,7 @@ import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional
 from urllib.parse import urlparse, urlunparse
 
 import randomname
@@ -16,7 +16,9 @@ import randomname
 from playwright.async_api import async_playwright, Page
 
 from zoom_auth import (
-    load_zoom_cookies,
+    load_zoom_cookies_snapshot,
+    load_zoom_credentials,
+    save_zoom_cookies_if_unchanged,
 )
 
 logger = logging.getLogger(__name__)
@@ -36,14 +38,26 @@ ZOOM_MEETING_END_PHRASES = (
     "been ended by the host",
     "the host has ended the meeting",
     "host has ended the meeting",
+    "the host has ended the webinar",
+    "host has ended the webinar",
     "meeting has ended",
     "meeting is ended",
     "this meeting has ended",
+    "webinar has ended",
+    "this webinar has ended",
+    "meeting is end now",
     "removed from this meeting",
+    "removed from this webinar",
     "主持人已结束会议",
     "会议已由主持人结束",
     "此会议已结束",
     "会议已结束",
+    "主持人已结束此网络研讨会",
+    "此网络研讨会已由主持人结束",
+    "此网络研讨会已结束",
+    "网络研讨会已结束",
+    "管理员已结束此网络研讨会",
+    "已被主持人从此网络研讨会中删除",
     "已被移出会议",
 )
 
@@ -53,6 +67,11 @@ ZOOM_MEETING_END_PHRASES = (
 AUDIO_WAIT_TIMEOUT = int(os.environ.get("AUDIO_WAIT_TIMEOUT", "300"))
 # Minimum RMS level (out of 32 767) considered "audio present".
 AUDIO_RMS_THRESHOLD = int(os.environ.get("AUDIO_RMS_THRESHOLD", "100"))
+ZOOM_LOGIN_TIMEOUT = max(15, int(os.environ.get("ZOOM_LOGIN_TIMEOUT", "60")))
+ZOOM_COOKIE_MEETING_SAVE_INTERVAL = max(
+    60,
+    int(os.environ.get("ZOOM_COOKIE_MEETING_SAVE_INTERVAL_MINUTES", "10")) * 60,
+)
 _AUDIO_SAMPLE_RATE = 16_000   # Hz — enough for level detection, low CPU
 _AUDIO_CHUNK_SECS = 0.25      # read window per iteration
 
@@ -186,6 +205,7 @@ class ZoomRecorder:
         debug: Optional[bool] = None,
         recording_format: str = DEFAULT_RECORDING_FORMAT,
         auto_stop_on_end: bool = True,
+        recording_enabled: bool = True,
         on_started: Optional[Callback] = None,
         on_stopped: Optional[Callback] = None,
         on_error: Optional[Callback] = None,
@@ -203,6 +223,7 @@ class ZoomRecorder:
         if self.recording_format not in {"mkv", "mp4"}:
             raise ValueError("录制格式只支持 mkv 或 mp4")
         self.auto_stop_on_end = bool(auto_stop_on_end)
+        self.recording_enabled = bool(recording_enabled)
         self.on_started = on_started
         self.on_stopped = on_stopped
         self.on_error = on_error
@@ -212,6 +233,7 @@ class ZoomRecorder:
         self.is_recording = False
         self.current_url: Optional[str] = None
         self.output_path: Optional[Path] = None
+        self.task_dir: Optional[Path] = None
         self._start_time: Optional[float] = None
         self._started_at: Optional[datetime] = None
         self._auto_ended = False
@@ -223,6 +245,9 @@ class ZoomRecorder:
         self._session_errored: bool = False
         self.failure_screenshot_path: Optional[Path] = None
         self._debug_screenshot_index = 0
+        self._sensitive_login_page = False
+        self._zoom_cookie_sync_task: Optional[asyncio.Task] = None
+        self._zoom_cookie_revision: Optional[str] = None
 
     def elapsed_str(self) -> str:
         if self._start_time is None:
@@ -252,6 +277,8 @@ class ZoomRecorder:
         self._meeting_end_detected = False
         self.failure_screenshot_path = None
         self._debug_screenshot_index = 0
+        self._sensitive_login_page = False
+        self._zoom_cookie_revision = None
         self._start_time = time.monotonic()
         self._started_at = datetime.now()
 
@@ -277,8 +304,11 @@ class ZoomRecorder:
             folder_stem = f"{self.recording_prefix}_{datestamp}"
             recording_dir = RECORDINGS_DIR / folder_stem
             recording_dir.mkdir(parents=True, exist_ok=True)
-            self.output_path = recording_dir / (
-                f"{self.recording_prefix}.{self.recording_format}"
+            self.task_dir = recording_dir
+            self.output_path = (
+                recording_dir / f"{self.recording_prefix}.{self.recording_format}"
+                if self.recording_enabled
+                else None
             )
 
             logger.info(
@@ -286,7 +316,10 @@ class ZoomRecorder:
                 web_url,
                 self.display,
             )
-            logger.info("Output: %s", self.output_path)
+            if self.output_path:
+                logger.info("Output: %s", self.output_path)
+            else:
+                logger.info("Task mode: attend only (recording disabled)")
 
             async with async_playwright() as pw:
                 browser = await pw.chromium.launch(
@@ -311,7 +344,10 @@ class ZoomRecorder:
 
                 if not is_google_meet:
                     try:
-                        zoom_cookies = load_zoom_cookies()
+                        (
+                            zoom_cookies,
+                            self._zoom_cookie_revision,
+                        ) = load_zoom_cookies_snapshot()
                     except RuntimeError as exc:
                         # A stale optional auth file must not break public
                         # meetings. Auth-only meetings will surface a clear
@@ -330,7 +366,22 @@ class ZoomRecorder:
                     await self._join_google_meet(page, web_url)
                     chrome_height = 0  # no crop for Google Meet
                 else:
+                    zoom_credentials = load_zoom_credentials()
+                    auth_mode = await self._prepare_zoom_auth(
+                        page,
+                        zoom_cookies,
+                        zoom_credentials,
+                    )
+                    if auth_mode != "anonymous":
+                        # Preserve cookies issued by a successful credential
+                        # login before navigating away from the sign-in PWA.
+                        await self._persist_zoom_context_cookies(
+                            ctx,
+                            "authentication",
+                        )
                     page = await self._join_meeting(page, web_url)
+                    if auth_mode != "anonymous":
+                        await self._start_zoom_cookie_sync(ctx)
                     # Measure browser chrome height for cropping
                     try:
                         chrome_height = await page.evaluate(
@@ -340,6 +391,20 @@ class ZoomRecorder:
                     except Exception:
                         chrome_height = 0
                     logger.info("Browser chrome height: %dpx", chrome_height)
+
+                if not self.recording_enabled:
+                    logger.info("Meeting joined — attendance-only task is active")
+                    if self.on_started:
+                        await self.on_started(None)
+                    if is_google_meet:
+                        await self._watch_google_meet(page)
+                    else:
+                        await self._watch_meeting(page)
+                    self._auto_ended = not self._stop_event.is_set()
+                    if not is_google_meet and auth_mode != "anonymous":
+                        await self._stop_zoom_cookie_sync(ctx)
+                    await browser.close()
+                    return
 
                 if is_google_meet:
                     async def _gmeet_guard():
@@ -378,6 +443,9 @@ class ZoomRecorder:
                         while not self._stop_event.is_set():
                             await asyncio.sleep(3)
                             try:
+                                if await self._handle_zoom_end_state(page):
+                                    self._stop_event.set()
+                                    return
                                 failure = await self._zoom_failure_message(page)
                                 if not failure:
                                     continue
@@ -401,6 +469,14 @@ class ZoomRecorder:
                             pass
 
                 if self._session_errored:
+                    if not is_google_meet and auth_mode != "anonymous":
+                        await self._stop_zoom_cookie_sync(ctx)
+                    await browser.close()
+                    return
+                if self._stop_event.is_set():
+                    if not is_google_meet and auth_mode != "anonymous":
+                        await self._stop_zoom_cookie_sync(ctx)
+                    await browser.close()
                     return
 
                 self._ffmpeg = self._start_ffmpeg(str(self.output_path), chrome_height)
@@ -415,6 +491,8 @@ class ZoomRecorder:
                     await self._watch_meeting(page)
 
                 self._auto_ended = not self._stop_event.is_set()
+                if not is_google_meet and auth_mode != "anonymous":
+                    await self._stop_zoom_cookie_sync(ctx)
                 await browser.close()
 
         except Exception as exc:
@@ -433,12 +511,23 @@ class ZoomRecorder:
             if self.on_error:
                 await self.on_error(safe_message)
         finally:
+            if self._zoom_cookie_sync_task is not None:
+                self._zoom_cookie_sync_task.cancel()
+                try:
+                    await self._zoom_cookie_sync_task
+                except (asyncio.CancelledError, Exception):
+                    pass
+                self._zoom_cookie_sync_task = None
             elapsed = int(time.monotonic() - self._start_time)
             self._stop_ffmpeg()
             self.is_recording = False
             self.current_url = None
 
-            if self.output_path and not self._session_errored:
+            if (
+                self.output_path
+                and self.output_path.exists()
+                and not self._session_errored
+            ):
                 metadata = {
                     "recording_name": self.recording_prefix,
                     "url": url,
@@ -455,26 +544,112 @@ class ZoomRecorder:
                 except Exception as e:
                     logger.warning("Could not write metadata: %s", e)
 
-            if self.output_path and not self._session_errored and self.on_stopped:
+            if not self._session_errored and self.on_stopped:
                 m, s = divmod(elapsed, 60)
                 duration_str = f"{m}m{s:02d}s"
                 size_str = self.file_size_str()
                 reason = "host ended" if self._auto_ended else "manual stop"
+                task_dir_name = (
+                    self.task_dir.name if self.task_dir else "unknown"
+                )
                 logger.info(
-                    "Recording done — %s | duration=%s | size=%s | reason=%s",
-                    self.output_path.parent.name, duration_str, size_str, reason,
+                    "%s done — %s | duration=%s | size=%s | reason=%s",
+                    "Recording" if self.recording_enabled else "Attendance task",
+                    task_dir_name,
+                    duration_str,
+                    size_str,
+                    reason,
                 )
                 await self.on_stopped(
-                    str(self.output_path), duration_str, size_str, self._auto_ended,
+                    (
+                        str(self.output_path)
+                        if self.output_path and self.output_path.exists()
+                        else None
+                    ),
+                    duration_str,
+                    size_str,
+                    self._auto_ended,
                 )
 
     async def stop(self) -> None:
         self._stop_event.set()
 
+    async def _persist_zoom_context_cookies(
+        self,
+        context: Any,
+        reason: str,
+    ) -> bool:
+        """Atomically retain cookies refreshed by an authenticated meeting."""
+        cookie_reader = getattr(context, "cookies", None)
+        if not callable(cookie_reader):
+            return False
+        try:
+            cookies = await cookie_reader()
+            result, revision = await asyncio.to_thread(
+                save_zoom_cookies_if_unchanged,
+                cookies,
+                self._zoom_cookie_revision,
+            )
+            self._zoom_cookie_revision = revision
+            logger.info(
+                "Saved %d refreshed Zoom cookies from meeting context (%s)",
+                result["cookie_count"],
+                reason,
+            )
+            return True
+        except Exception as exc:
+            # Conditional saving validates the new state and rejects writes if
+            # the user replaced/deleted cookies while this browser was active.
+            logger.warning(
+                "Could not save Zoom cookies from meeting context (%s): %s",
+                reason,
+                exc,
+            )
+            return False
+
+    async def _zoom_cookie_sync_loop(
+        self,
+        context: Any,
+    ) -> None:
+        while not self._stop_event.is_set():
+            try:
+                await asyncio.wait_for(
+                    self._stop_event.wait(),
+                    timeout=ZOOM_COOKIE_MEETING_SAVE_INTERVAL,
+                )
+            except asyncio.TimeoutError:
+                await self._persist_zoom_context_cookies(
+                    context,
+                    "periodic meeting refresh",
+                )
+
+    async def _start_zoom_cookie_sync(
+        self,
+        context: Any,
+    ) -> None:
+        await self._persist_zoom_context_cookies(context, "meeting joined")
+        self._zoom_cookie_sync_task = asyncio.create_task(
+            self._zoom_cookie_sync_loop(context)
+        )
+
+    async def _stop_zoom_cookie_sync(
+        self,
+        context: Any,
+    ) -> None:
+        task = self._zoom_cookie_sync_task
+        self._zoom_cookie_sync_task = None
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+        await self._persist_zoom_context_cookies(context, "meeting exit")
+
     async def capture_live_screenshot(self) -> bytes:
         """Capture the current Xvfb display and return one PNG frame."""
         if not self.is_recording:
-            raise RuntimeError("当前没有可截屏的录制任务")
+            raise RuntimeError("当前没有可截屏的会议任务")
 
         def capture() -> bytes:
             try:
@@ -528,9 +703,13 @@ class ZoomRecorder:
                 label,
             ).strip("_") or "step"
             target_dir = (
-                self.output_path.parent / "debug"
-                if self.output_path
-                else RECORDINGS_DIR / "debug"
+                self.task_dir / "debug"
+                if self.task_dir
+                else (
+                    self.output_path.parent / "debug"
+                    if self.output_path
+                    else RECORDINGS_DIR / "debug"
+                )
             )
             target_dir.mkdir(parents=True, exist_ok=True)
             path = target_dir / (
@@ -558,10 +737,16 @@ class ZoomRecorder:
             page = self._latest_zoom_page(page)
             if page.is_closed():
                 return None
+            if self._sensitive_login_page:
+                await self._redact_login_page(page)
             target_dir = (
-                self.output_path.parent
-                if self.output_path
-                else RECORDINGS_DIR
+                self.task_dir
+                if self.task_dir
+                else (
+                    self.output_path.parent
+                    if self.output_path
+                    else RECORDINGS_DIR
+                )
             )
             target_dir.mkdir(parents=True, exist_ok=True)
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -580,6 +765,27 @@ class ZoomRecorder:
                 exc,
             )
             return None
+
+    async def _redact_login_page(self, page: Page) -> None:
+        """Remove account and password text before a login failure capture."""
+        try:
+            await page.evaluate("""
+                (() => {
+                    document.querySelectorAll('input').forEach(input => {
+                        input.value = '';
+                        input.setAttribute('value', '');
+                    });
+                    document.querySelectorAll(
+                        '[data-testid="signin-verify-page"] .zmua-layout-desc, '
+                        + '[data-testid="signin-account-page"] input, '
+                        + '[data-testid="password-ipt"]'
+                    ).forEach(element => {
+                        element.style.setProperty('visibility', 'hidden', 'important');
+                    });
+                })()
+            """)
+        except Exception:
+            pass
 
     async def _debug_after_operation(
         self,
@@ -912,6 +1118,375 @@ class ZoomRecorder:
                 logger.debug("GMeet watch error: %s", e)
             await self._dismiss_blocking_dialogs(page)
             await asyncio.sleep(3)
+
+    async def _visible_locator(
+        self,
+        page: Page,
+        selectors: tuple[str, ...],
+    ):
+        for selector in selectors:
+            try:
+                locator = page.locator(selector)
+                count = await locator.count()
+                for index in range(count):
+                    candidate = locator.nth(index)
+                    if await candidate.is_visible():
+                        return candidate
+            except Exception:
+                continue
+        return None
+
+    async def _wait_for_visible_locator(
+        self,
+        page: Page,
+        selectors: tuple[str, ...],
+        deadline: float,
+    ):
+        while time.monotonic() < deadline:
+            locator = await self._visible_locator(page, selectors)
+            if locator is not None:
+                return locator
+            await asyncio.sleep(0.5)
+        return None
+
+    async def _click_visible_selector(
+        self,
+        page: Page,
+        selectors: tuple[str, ...],
+    ) -> bool:
+        locator = await self._visible_locator(page, selectors)
+        if locator is None:
+            return False
+        try:
+            await locator.click(timeout=5_000)
+            return True
+        except Exception:
+            return False
+
+    async def _prepare_zoom_auth(
+        self,
+        page: Page,
+        cookies: list[dict],
+        credentials: Optional[dict[str, str]],
+    ) -> str:
+        """Choose the configured Zoom authentication path before recording."""
+        if cookies and credentials:
+            logger.info(
+                "Zoom auth: validating saved cookies with account/password fallback"
+            )
+            await self._ensure_zoom_signed_in(
+                page,
+                credentials,
+                allow_existing_session=True,
+            )
+            return "cookies_then_credentials"
+        if credentials:
+            logger.info(
+                "Zoom auth: signing in with saved account/password before recording"
+            )
+            await self._ensure_zoom_signed_in(
+                page,
+                credentials,
+                allow_existing_session=False,
+            )
+            return "credentials"
+        if cookies:
+            logger.info("Zoom auth: using saved cookies")
+            return "cookies"
+
+        logger.info("Zoom auth: no saved authentication, joining anonymously")
+        return "anonymous"
+
+    async def _abort_zoom_login(
+        self,
+        page: Page,
+        message: str,
+    ) -> None:
+        """Capture the current, redacted login page before aborting."""
+        await self._save_failure_screenshot(page)
+        raise RuntimeError(message)
+
+    async def _ensure_zoom_signed_in(
+        self,
+        page: Page,
+        credentials: dict[str, str],
+        *,
+        allow_existing_session: bool = True,
+    ) -> None:
+        """Validate a Cookie session or explicitly complete direct sign-in."""
+        account_selectors = (
+            '[data-testid="account-ipt"] input',
+            'input#email',
+            'input[name="account"]',
+        )
+        password_selectors = (
+            '[data-testid="password-ipt"] input',
+            'input#password',
+            'input[name="password"]:not([aria-hidden="true"])',
+        )
+        try:
+            await page.goto(
+                "https://app.zoom.us/wc",
+                wait_until="domcontentloaded",
+                timeout=30_000,
+            )
+            try:
+                await page.wait_for_load_state(
+                    "networkidle",
+                    timeout=5_000,
+                )
+            except Exception:
+                pass
+            await asyncio.sleep(2)
+            entry_deadline = time.monotonic() + ZOOM_LOGIN_TIMEOUT
+
+            account_field = await self._visible_locator(page, account_selectors)
+            signin_path = "/signin" in urlparse(page.url).path.lower()
+            login_required = account_field is not None or signin_path
+            if account_field is None and not signin_path:
+                login_label = await self._click_zoom_named_control(
+                    page,
+                    ("登录", "Sign In"),
+                    roles=("button",),
+                )
+                if not login_label:
+                    clicked = await self._click_visible_selector(
+                        page,
+                        (
+                            'button[aria-label="登录"]',
+                            'button[aria-label="Sign In"]',
+                        ),
+                    )
+                    login_label = "login button" if clicked else None
+
+                if not login_label:
+                    if allow_existing_session:
+                        logger.info(
+                            "Zoom credential preflight: existing Cookie session is signed in"
+                        )
+                        return
+                else:
+                    login_required = True
+
+            # A fresh context with credentials but no Cookie cannot already be
+            # authenticated. Zoom's PWA renders lazily, so keep looking for a
+            # login entry point instead of treating a temporarily empty page as
+            # a valid session.
+            while (
+                not allow_existing_session
+                and not login_required
+                and time.monotonic() < entry_deadline
+            ):
+                account_field = await self._visible_locator(
+                    page,
+                    account_selectors,
+                )
+                if account_field is not None:
+                    login_required = True
+                    break
+
+                path = urlparse(page.url).path.lower()
+                if "/signin" in path:
+                    login_required = True
+                    break
+
+                login_label = await self._click_zoom_named_control(
+                    page,
+                    ("登录", "Sign In", "Log In"),
+                    roles=("button",),
+                )
+                if not login_label:
+                    clicked = await self._click_visible_selector(
+                        page,
+                        (
+                            'button[aria-label="登录"]',
+                            'button[aria-label="Sign In"]',
+                            'button[aria-label="Log In"]',
+                        ),
+                    )
+                    login_label = "login button" if clicked else None
+                if login_label:
+                    login_required = True
+                    break
+                await asyncio.sleep(0.5)
+
+            if not login_required:
+                await self._abort_zoom_login(
+                    page,
+                    "Zoom 自动登录未能显示账号登录页面；不会在未确认登录时继续入会"
+                )
+
+            logger.info("Zoom credential preflight: sign-in required")
+
+            # Clicking the PWA login button can trigger a slow SPA navigation.
+            # Give the account form its own full window instead of reusing time
+            # already spent loading /wc and locating the login entry point.
+            account_deadline = time.monotonic() + ZOOM_LOGIN_TIMEOUT
+            logger.info(
+                "Zoom credential preflight: waiting up to %ds for account input",
+                ZOOM_LOGIN_TIMEOUT,
+            )
+            account_field = await self._wait_for_visible_locator(
+                page,
+                account_selectors,
+                account_deadline,
+            )
+            if account_field is None:
+                await self._abort_zoom_login(
+                    page,
+                    "Zoom 自动登录未找到账号输入框；页面可能要求 SSO 或人工验证"
+                )
+
+            self._sensitive_login_page = True
+            await account_field.fill(credentials["account"])
+            clicked = await self._click_visible_selector(
+                page,
+                (
+                    '[data-testid="account-next-btn"]',
+                    'button#signin_btn_next',
+                ),
+            )
+            if not clicked:
+                clicked = bool(await self._click_zoom_named_control(
+                    page,
+                    ("下一步", "Next"),
+                    roles=("button",),
+                ))
+            if not clicked:
+                await self._abort_zoom_login(
+                    page,
+                    "Zoom 自动登录未找到“下一步”按钮",
+                )
+
+            password_deadline = time.monotonic() + ZOOM_LOGIN_TIMEOUT
+            logger.info(
+                "Zoom credential preflight: waiting up to %ds for password input",
+                ZOOM_LOGIN_TIMEOUT,
+            )
+            password_field = await self._wait_for_visible_locator(
+                page,
+                password_selectors,
+                password_deadline,
+            )
+            if password_field is None:
+                await self._abort_zoom_login(
+                    page,
+                    "Zoom 自动登录需要验证码、MFA、SSO 或其他人工验证"
+                )
+
+            await password_field.fill(credentials["password"])
+            clicked = await self._click_visible_selector(
+                page,
+                (
+                    '[data-testid="signin-btn"]',
+                    'button#js_btn_login',
+                ),
+            )
+            if not clicked:
+                clicked = bool(await self._click_zoom_named_control(
+                    page,
+                    ("登录", "Sign In"),
+                    roles=("button",),
+                ))
+            if not clicked:
+                await self._abort_zoom_login(
+                    page,
+                    "Zoom 自动登录未找到登录按钮",
+                )
+
+            verification_phrases = (
+                "verification code",
+                "one-time passcode",
+                "two-factor authentication",
+                "multi-factor authentication",
+                "verify your identity",
+                "complete the captcha",
+                "verify that you are not a robot",
+                "i'm not a robot",
+                "验证码",
+                "一次性密码",
+                "多重身份验证",
+                "双重身份验证",
+                "验证您的身份",
+                "请完成人机验证",
+            )
+            captcha_selectors = (
+                'iframe[src*="recaptcha" i]',
+                'iframe[title*="recaptcha" i]',
+                '.g-recaptcha iframe',
+                '[data-testid*="captcha" i]',
+                '[aria-label*="captcha" i]',
+            )
+            credential_error_phrases = (
+                "incorrect password",
+                "invalid email",
+                "invalid password",
+                "sign in failed",
+                "wrong password",
+                "密码错误",
+                "密码不正确",
+                "账号或密码",
+                "登录失败",
+            )
+
+            result_deadline = time.monotonic() + ZOOM_LOGIN_TIMEOUT
+            while time.monotonic() < result_deadline:
+                await asyncio.sleep(1)
+                try:
+                    text = (
+                        await page.evaluate("document.body.innerText")
+                    ).lower()
+                except Exception:
+                    text = ""
+
+                captcha_visible = await self._visible_locator(
+                    page,
+                    captcha_selectors,
+                )
+                if (
+                    captcha_visible is not None
+                    or any(
+                        phrase in text
+                        for phrase in verification_phrases
+                    )
+                ):
+                    await self._abort_zoom_login(
+                        page,
+                        "Zoom 自动登录需要验证码、MFA、SSO 或其他人工验证"
+                    )
+                if any(phrase in text for phrase in credential_error_phrases):
+                    await self._abort_zoom_login(
+                        page,
+                        "Zoom 自动登录失败，请检查控制台保存的账号和密码"
+                    )
+
+                path = urlparse(page.url).path.lower()
+                account_visible = await self._visible_locator(
+                    page,
+                    account_selectors,
+                )
+                password_visible = await self._visible_locator(
+                    page,
+                    password_selectors,
+                )
+                if (
+                    "/signin" not in path
+                    and account_visible is None
+                    and password_visible is None
+                ):
+                    self._sensitive_login_page = False
+                    logger.info("Zoom credential preflight: sign-in succeeded")
+                    return
+
+            await self._abort_zoom_login(
+                page,
+                "Zoom 自动登录超时，请检查账号密码或是否需要人工验证"
+            )
+        except RuntimeError:
+            raise
+        except Exception as exc:
+            await self._save_failure_screenshot(page)
+            raise RuntimeError("Zoom 自动登录页面加载失败") from exc
 
     async def _zoom_failure_message(self, page: Page) -> Optional[str]:
         if page.is_closed():
@@ -1276,11 +1851,35 @@ class ZoomRecorder:
     async def _zoom_meeting_end_reason(self, page: Page) -> Optional[str]:
         """Return a visible Zoom end-state phrase from the page or its frames."""
         frames = list(getattr(page, "frames", ()) or ())
-        sources = frames or [page]
+        # page.frames is flattened and includes cross-origin descendants such as
+        # Zoom PWA's #webclient iframe. Keep the Page itself as a fallback for
+        # test doubles and transient frame attachment/detachment races.
+        sources = [page, *frames]
         for source in sources:
             try:
                 text = await source.evaluate(
-                    "document.body ? document.body.innerText : ''"
+                    r"""
+                    (() => {
+                        const visible = (element) => {
+                            const style = window.getComputedStyle(element);
+                            const rect = element.getBoundingClientRect();
+                            return style.display !== 'none'
+                                && style.visibility !== 'hidden'
+                                && rect.width > 0
+                                && rect.height > 0;
+                        };
+                        const dialogText = Array.from(document.querySelectorAll(
+                            '[role="dialog"], [role="alertdialog"]'
+                        )).filter(visible).flatMap((dialog) => [
+                            dialog.getAttribute('aria-label') || '',
+                            dialog.innerText || ''
+                        ]).join('\n');
+                        const bodyText = document.body
+                            ? document.body.innerText
+                            : '';
+                        return `${dialogText}\n${bodyText}`;
+                    })()
+                    """
                 )
             except Exception:
                 continue
@@ -1289,6 +1888,20 @@ class ZoomRecorder:
                 if phrase.casefold() in normalized:
                     return phrase
         return None
+
+    async def _handle_zoom_end_state(self, page: Page) -> bool:
+        """Handle a Zoom end dialog and return whether the task should stop."""
+        reason = await self._zoom_meeting_end_reason(page)
+        if not reason:
+            return False
+        if not self.auto_stop_on_end:
+            await self._notify_manual_end(reason)
+            return False
+
+        self._auto_ended = True
+        logger.info("Meeting ended detected: '%s'", reason)
+        await self._screenshot(page, "meeting_end_detected")
+        return True
 
     async def _notify_manual_end(self, reason: str) -> None:
         if self._meeting_end_detected:
@@ -1320,12 +1933,8 @@ class ZoomRecorder:
                 if page.is_closed():
                     logger.info("Page closed — stopping")
                     return
-                end_reason = await self._zoom_meeting_end_reason(page)
-                if end_reason:
-                    if self.auto_stop_on_end:
-                        logger.info("Meeting ended detected: '%s'", end_reason)
-                        return
-                    await self._notify_manual_end(end_reason)
+                if await self._handle_zoom_end_state(page):
+                    return
 
                 if not self._meeting_end_detected:
                     failure = await self._zoom_failure_message(page)

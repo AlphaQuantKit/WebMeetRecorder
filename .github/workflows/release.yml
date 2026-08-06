@@ -53,7 +53,7 @@ jobs:
         if: steps.version.outputs.publish == 'true'
         run: |
           python -m unittest discover -s tests -v
-          python -m py_compile app/recorder.py app/server.py app/scheduler.py app/tls_server.py app/zoom_auth.py
+          python -m py_compile app/cookie_keepalive.py app/media_store.py app/recorder.py app/server.py app/scheduler.py app/tls_server.py app/zoom_auth.py
           node --check app/static/app.js
           cp .env.example .env
           docker compose config --quiet

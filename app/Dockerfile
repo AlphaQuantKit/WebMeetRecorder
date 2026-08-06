@@ -55,10 +55,10 @@ RUN playwright install chromium
 RUN playwright install-deps chromium
 
 COPY VERSION ./VERSION
-COPY app/recorder.py app/server.py app/scheduler.py app/tls_server.py app/zoom_auth.py app/entrypoint.sh ./
+COPY app/cookie_keepalive.py app/media_store.py app/recorder.py app/server.py app/scheduler.py app/tls_server.py app/zoom_auth.py app/entrypoint.sh ./
 COPY app/static ./static
 RUN chmod +x entrypoint.sh
 
-VOLUME ["/recordings", "/auth", "/certs"]
+VOLUME ["/recordings", "/auth", "/certs", "/data"]
 
 ENTRYPOINT ["./entrypoint.sh"]

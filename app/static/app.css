@@ -136,6 +136,7 @@ a {
 }
 
 .status-pill.status-recording .status-dot,
+.status-pill.status-attending .status-dot,
 .status-pill.status-starting .status-dot,
 .status-pill.status-waiting .status-dot {
   background: var(--success);
@@ -297,12 +298,14 @@ a {
 }
 
 .status-recording .status-signal,
+.status-attending .status-signal,
 .status-starting .status-signal,
 .status-waiting .status-signal {
   background: rgba(52, 211, 153, 0.09);
 }
 
 .status-recording .status-signal span,
+.status-attending .status-signal span,
 .status-starting .status-signal span,
 .status-waiting .status-signal span {
   background: var(--success);
@@ -563,6 +566,138 @@ pre {
   margin-top: 18px;
 }
 
+.task-mode-selector {
+  min-width: 0;
+  margin: 0 0 20px;
+  padding: 0;
+  border: 0;
+}
+
+.edit-schedule-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+  padding: 13px 14px;
+  border: 1px solid rgba(96, 165, 250, 0.32);
+  border-radius: 14px;
+  background: linear-gradient(135deg, rgba(59, 130, 246, 0.13), rgba(4, 11, 23, 0.4));
+}
+
+.edit-schedule-banner strong,
+.edit-schedule-banner span {
+  display: block;
+}
+
+.edit-schedule-banner strong {
+  color: #dbeafe;
+  font-size: 13px;
+}
+
+.edit-schedule-banner span {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.edit-schedule-banner .button {
+  flex: 0 0 auto;
+  min-height: 36px;
+  padding: 7px 11px;
+}
+
+.task-mode-selector legend {
+  margin-bottom: 10px;
+  color: #dce5ef;
+  font-size: 13px;
+  font-weight: 750;
+}
+
+.task-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.task-mode-option {
+  position: relative;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.task-mode-option > input {
+  position: absolute;
+  width: 1px;
+  min-height: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+
+.task-mode-option > span {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 3px 11px;
+  min-height: 100%;
+  padding: 15px;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: rgba(3, 9, 19, 0.44);
+  transition: border-color 150ms ease, background 150ms ease, transform 150ms ease;
+}
+
+.task-mode-option:hover > span {
+  border-color: rgba(45, 212, 191, 0.38);
+  transform: translateY(-1px);
+}
+
+.task-mode-option > input:checked + span {
+  border-color: rgba(45, 212, 191, 0.65);
+  background: linear-gradient(145deg, rgba(20, 184, 166, 0.15), rgba(6, 18, 31, 0.62));
+  box-shadow: inset 0 0 0 1px rgba(45, 212, 191, 0.08);
+}
+
+.task-mode-option > input:focus-visible + span {
+  outline: 3px solid rgba(45, 212, 191, 0.18);
+  outline-offset: 2px;
+}
+
+.task-mode-icon {
+  display: grid;
+  grid-row: 1 / span 2;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border-radius: 10px;
+  color: var(--muted-strong);
+  background: rgba(148, 163, 184, 0.09);
+  font-size: 13px;
+}
+
+.task-mode-option > input:checked + span .task-mode-icon {
+  color: #99f6e4;
+  background: rgba(20, 184, 166, 0.16);
+}
+
+.task-mode-option strong,
+.task-mode-option small {
+  display: block;
+}
+
+.task-mode-option strong {
+  color: #edf7f5;
+  font-size: 13px;
+}
+
+.task-mode-option small {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
 input,
 select {
   width: 100%;
@@ -674,6 +809,41 @@ select:focus {
 .auth-status p {
   display: block;
   margin: 0;
+}
+
+.auth-method-title {
+  margin: 0 0 10px;
+  color: var(--muted-strong);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.auth-method-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.auth-method-heading .auth-method-title {
+  margin: 0;
+}
+
+.auth-method-divider {
+  height: 1px;
+  margin: 20px 0;
+  background: var(--line);
+}
+
+.credential-form {
+  display: grid;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.credential-form .field {
+  gap: 6px;
 }
 
 .auth-status p {
@@ -835,18 +1005,29 @@ input[type="file"]::file-selector-button {
   gap: 9px;
 }
 
+.schedule-edit,
 .schedule-delete {
   min-height: 34px;
   padding: 6px 10px;
-  border: 1px solid rgba(251, 113, 133, 0.2);
   border-radius: 9px;
-  color: #fda4af;
-  background: rgba(251, 113, 133, 0.06);
   cursor: pointer;
   font-size: 11px;
   font-weight: 700;
 }
 
+.schedule-edit {
+  border: 1px solid rgba(96, 165, 250, 0.24);
+  color: #bfdbfe;
+  background: rgba(59, 130, 246, 0.08);
+}
+
+.schedule-delete {
+  border: 1px solid rgba(251, 113, 133, 0.2);
+  color: #fda4af;
+  background: rgba(251, 113, 133, 0.06);
+}
+
+.schedule-edit:disabled,
 .schedule-delete:disabled {
   cursor: not-allowed;
   opacity: 0.4;
@@ -922,14 +1103,43 @@ input[type="file"]::file-selector-button {
   font-size: 11px;
 }
 
-.download-link {
+.file-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.download-link,
+.recording-delete {
   padding: 8px 11px;
-  border: 1px solid rgba(45, 212, 191, 0.18);
   border-radius: 10px;
-  color: var(--accent);
-  text-decoration: none;
   font-size: 12px;
   font-weight: 750;
+}
+
+.download-link {
+  border: 1px solid rgba(45, 212, 191, 0.18);
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.recording-delete {
+  cursor: pointer;
+  border: 1px solid rgba(251, 113, 133, 0.2);
+  color: #fda4af;
+  background: rgba(251, 113, 133, 0.06);
+}
+
+.recording-delete:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.download-link:focus-visible,
+.recording-delete:focus-visible {
+  outline: 3px solid rgba(45, 212, 191, 0.24);
+  outline-offset: 2px;
 }
 
 .empty-state {
@@ -1030,7 +1240,8 @@ footer {
   }
 
   .side-column,
-  .form-grid {
+  .form-grid,
+  .task-mode-grid {
     grid-template-columns: 1fr;
   }
 
@@ -1063,6 +1274,15 @@ footer {
     width: 100%;
   }
 
+  .edit-schedule-banner {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .edit-schedule-banner .button {
+    width: 100%;
+  }
+
   .recording-item {
     grid-template-columns: auto minmax(0, 1fr);
   }
@@ -1076,8 +1296,13 @@ footer {
     justify-content: space-between;
   }
 
-  .recording-item .download-link {
+  .recording-item .file-actions {
     grid-column: 1 / -1;
+  }
+
+  .recording-item .download-link,
+  .recording-item .recording-delete {
+    flex: 1;
     text-align: center;
   }
 

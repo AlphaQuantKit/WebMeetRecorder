@@ -24,7 +24,7 @@ jobs:
         run: python -m unittest discover -s tests -v
 
       - name: Compile Python sources
-        run: python -m py_compile app/recorder.py app/server.py app/scheduler.py app/tls_server.py app/zoom_auth.py
+        run: python -m py_compile app/cookie_keepalive.py app/media_store.py app/recorder.py app/server.py app/scheduler.py app/tls_server.py app/zoom_auth.py
 
       - name: Check frontend JavaScript
         run: node --check app/static/app.js

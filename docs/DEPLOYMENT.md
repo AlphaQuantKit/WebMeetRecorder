@@ -10,7 +10,7 @@
 - 公网访问时开放 TCP 8080，或使用 HTTPS 反向代理
 - 服务器能够访问 Zoom Web Client
 
-每个录制任务会启动 Chromium、Xvfb、PulseAudio 虚拟声卡和 FFmpeg。当前调度器只并行运行一个会议；多个到期计划会依次执行。
+每个会议任务会启动 Chromium、Xvfb 和 PulseAudio 虚拟声卡；“参会并录制”模式还会启动 FFmpeg。当前调度器只并行运行一个会议，多个到期计划会依次执行。
 
 ## 2. 配置文件
 
@@ -42,9 +42,21 @@ WEB_CLIENT_TIMEOUT=60
 WEB_LISTEN_BACKLOG=128
 
 ZOOM_COOKIE_PATH=/auth/zoom-cookies.json
+ZOOM_COOKIE_KEEPALIVE=true
+ZOOM_COOKIE_KEEPALIVE_INTERVAL_MINUTES=360
+ZOOM_COOKIE_KEEPALIVE_MIN_INTERVAL_MINUTES=15
+ZOOM_COOKIE_REFRESH_MARGIN_MINUTES=60
+ZOOM_COOKIE_KEEPALIVE_RETRY_MINUTES=30
+ZOOM_COOKIE_KEEPALIVE_BUSY_RETRY_MINUTES=5
+ZOOM_COOKIE_KEEPALIVE_STARTUP_DELAY_SECONDS=30
+ZOOM_COOKIE_MEETING_SAVE_INTERVAL_MINUTES=10
+ZOOM_CREDENTIAL_PATH=/auth/zoom-credentials.json
+ZOOM_LOGIN_TIMEOUT=60
 ```
 
 `203.0.113.10` 是文档保留示例地址，请替换为实际公网 IP 或域名。不要把实际 `.env` 提交到仓库。
+
+Cookie 保活默认开启。服务启动或上传新 Cookie 后会访问 `app.zoom.us/wc`，确认仍处于登录态才原子更新 `/auth/zoom-cookies.json`；后续刷新时间同时考虑固定间隔与 Cookie 到期时间。会议任务占用浏览器时，独立保活会延后，实际会议浏览器每 `ZOOM_COOKIE_MEETING_SAVE_INTERVAL_MINUTES` 分钟以及退出前保存一次最新 Cookie。保活失败不会清空或覆盖原文件，也不能延长 Zoom 服务端强制失效的会话。
 
 ## 3. 首次部署
 
@@ -94,6 +106,7 @@ RECORDER_IMAGE=ghcr.io/<owner>/<repository>:1.0.0
 - 容器名：`zoomy`
 - 默认本地镜像：`zoomy-zoomy:latest`
 - 端口、录像、Cookie 和证书路径保持不变
+- 新增源码挂载包含 `app/cookie_keepalive.py`，无重建升级时也会生效
 
 如果服务器已经存在 `zoomy-zoomy:latest`，不要在 `.env` 设置 `RECORDER_IMAGE`，更新代码后直接执行：
 
@@ -177,18 +190,22 @@ ports:
 | 主机目录 | 容器目录 | 内容 | 是否敏感 |
 |---|---|---|---|
 | `recordings/` | `/recordings` | MKV/MP4、日志、Debug/失败截图 | 是 |
-| `auth/` | `/auth` | Zoom Cookie 登录态 | 高度敏感 |
+| `auth/` | `/auth` | Zoom Cookie 与账号密码 | 高度敏感 |
 | `certs/` | `/certs` | TLS 证书与私钥 | 高度敏感 |
 | `data/` | `/data` | 定时任务与会议链接 | 是 |
 
 这些运行数据已被 `.gitignore` 和 `.dockerignore` 排除。备份时请加密，并限制文件权限。
 
+控制台录像列表支持永久删除单个 MKV/MP4。正在写入的录像受到保护，必须先停止录制；删除录像不会连带删除同目录中的 Debug 截图、FFmpeg 日志或元数据。
+
 ## 8. 定时任务行为
 
 - 网页使用浏览器本地时区填写会议时间，再转换为 UTC 发送给服务器。
-- 到达“会议时间减去提前量”后自动创建录制任务。
+- 到达“会议时间减去提前量”后自动创建会议任务。
+- 每个任务可选择“参会并录制”或“仅参会”；仅参会不启动 FFmpeg，也不生成录像文件。
+- 等待执行的任务可在控制台修改；运行中的任务不可修改。密码留空会保留原值，必须显式勾选才会清除。
 - 若录制器正忙，计划保持等待并在空闲后执行。
-- 每个立即或定时任务都可选择“会议结束后自动停止”；默认开启，关闭后即使检测到 Zoom 结束提示也要在控制台手动停止。
+- 每个立即或定时任务都可选择“会议结束后自动停止”；默认开启。检测会覆盖 Zoom PWA 的 `#webclient` iframe，并在等待首次音频期间持续运行；关闭后即使检测到 Zoom 结束提示也要在控制台手动停止。
 - 服务重启时，之前处于执行状态的计划会恢复为等待状态。
 - 正在执行的计划不能直接删除；先在当前任务区域停止录制。
 - 单独填写的会议密码会写入权限为 `0600` 的调度文件，但不会通过列表 API 回显。

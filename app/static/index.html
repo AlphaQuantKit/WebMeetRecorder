@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0b1220">
-  <meta name="description" content="自托管网页会议录制控制台">
-  <title>{{APP_NAME}} · 会议录制</title>
+  <meta name="description" content="自托管网页会议参会与录制控制台">
+  <title>{{APP_NAME}} · 会议任务</title>
   <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/assets/app.css">
+  <link rel="stylesheet" href="/assets/app.css?v={{APP_VERSION}}">
 </head>
 <body>
   <div class="app-shell">
@@ -15,7 +15,7 @@
       <a class="brand" href="/" aria-label="返回控制台首页">
         <span class="brand-mark" aria-hidden="true">W</span>
         <span>
-          <span class="eyebrow">SELF-HOSTED RECORDER</span>
+          <span class="eyebrow">SELF-HOSTED MEETING AGENT</span>
           <strong>{{APP_NAME}}</strong>
         </span>
       </a>
@@ -28,12 +28,12 @@
     <main>
       <section class="hero">
         <div>
-          <p class="eyebrow">MEETING CAPTURE CONSOLE</p>
-          <h1>让网页会议录制<br><span>清晰、稳定、可控。</span></h1>
+          <p class="eyebrow">MEETING OPERATIONS CONSOLE</p>
+          <h1>自动加入网页会议<br><span>录制与参会，一处管理。</span></h1>
         </div>
         <p class="hero-copy">
-          直接进入 Zoom Web Client，捕获虚拟显示器与会议音频。
-          支持登录态、实时画面和失败诊断。
+          按需录制画面与系统声音，或只保持在线参会。
+          支持定时执行、实时画面、登录态与失败诊断。
         </p>
       </section>
 
@@ -42,7 +42,7 @@
           <section id="statusCard" class="card status-card status-idle" aria-labelledby="statusHeading">
             <div class="card-heading">
               <div>
-                <p class="section-kicker">LIVE SESSION</p>
+                <p class="section-kicker">LIVE TASK</p>
                 <h2 id="statusHeading">当前任务</h2>
               </div>
               <span id="statusBadge" class="badge badge-neutral">空闲</span>
@@ -52,11 +52,11 @@
               <div class="status-signal" aria-hidden="true"><span></span></div>
               <div>
                 <h3 id="statusTitle">等待新任务</h3>
-                <p id="statusMessage">填写会议链接后即可开始录制。</p>
+                <p id="statusMessage">选择任务模式并填写会议链接即可开始。</p>
               </div>
             </div>
 
-            <div class="metrics" aria-label="当前录制指标">
+            <div class="metrics" aria-label="当前会议任务指标">
               <div class="metric">
                 <span>已运行</span>
                 <strong id="metricDuration">0m00s</strong>
@@ -66,7 +66,7 @@
                 <strong id="metricSize">—</strong>
               </div>
               <div class="metric">
-                <span>封装格式</span>
+                <span>任务模式</span>
                 <strong id="metricFormat">—</strong>
               </div>
             </div>
@@ -74,6 +74,8 @@
             <dl class="session-details">
               <div><dt>名称</dt><dd id="detailName">—</dd></div>
               <div><dt>开始时间</dt><dd id="detailStarted">—</dd></div>
+              <div><dt>录像格式</dt><dd id="detailFormat">—</dd></div>
+              <div><dt>结束方式</dt><dd id="detailEndMode">—</dd></div>
               <div class="detail-wide"><dt>会议链接</dt><dd id="detailUrl" class="breakable">—</dd></div>
               <div class="detail-wide"><dt>输出文件</dt><dd id="detailOutput" class="breakable">—</dd></div>
             </dl>
@@ -104,13 +106,43 @@
           <section class="card" aria-labelledby="recordHeading">
             <div class="card-heading">
               <div>
-                <p class="section-kicker">NEW RECORDING</p>
-                <h2 id="recordHeading">创建录制任务</h2>
+                <p class="section-kicker">NEW TASK</p>
+                <h2 id="recordHeading">创建会议任务</h2>
               </div>
               <span class="badge badge-accent">Zoom Web</span>
             </div>
 
             <form id="recordingForm">
+              <div id="editScheduleBanner" class="edit-schedule-banner" hidden>
+                <div>
+                  <strong>正在修改定时任务</strong>
+                  <span id="editScheduleTitle">—</span>
+                </div>
+                <button id="cancelScheduleEdit" class="button button-ghost" type="button">取消修改</button>
+              </div>
+
+              <fieldset class="task-mode-selector">
+                <legend>任务模式</legend>
+                <div class="task-mode-grid">
+                  <label class="task-mode-option">
+                    <input id="taskModeRecord" name="task_mode" type="radio" value="record" checked>
+                    <span>
+                      <span class="task-mode-icon" aria-hidden="true">●</span>
+                      <strong>参会并录制</strong>
+                      <small>进入会议后捕获画面和系统声音，生成录像文件。</small>
+                    </span>
+                  </label>
+                  <label class="task-mode-option">
+                    <input id="taskModeAttend" name="task_mode" type="radio" value="attend">
+                    <span>
+                      <span class="task-mode-icon" aria-hidden="true">◎</span>
+                      <strong>仅参会</strong>
+                      <small>保持浏览器在线并检测会议结束，不启动录制。</small>
+                    </span>
+                  </label>
+                </div>
+              </fieldset>
+
               <label class="field field-wide">
                 <span>Zoom 会议或 Webinar 链接</span>
                 <input id="url" name="url" type="url" required autocomplete="off"
@@ -120,10 +152,10 @@
 
               <div class="form-grid">
                 <label class="field">
-                  <span>录制名称</span>
+                  <span>任务名称</span>
                   <input id="name" name="name" autocomplete="off" placeholder="例如：项目双周会">
                 </label>
-                <label class="field">
+                <label id="formatField" class="field">
                   <span>录像格式</span>
                   <select id="recordingFormat" name="format">
                     <option value="mkv" selected>MKV · 推荐，耐异常中断</option>
@@ -136,15 +168,15 @@
                 <input id="autoStopOnEnd" name="auto_stop_on_end" type="checkbox" checked>
                 <span>
                   <strong>会议结束后自动停止</strong>
-                  <small>识别主持人结束会议、会议已结束或被移出后安全保存录像；关闭后需在当前任务中手动停止。</small>
+                  <small id="autoStopDescription">识别主持人结束会议、会议已结束或被移出后安全保存录像；关闭后需手动停止任务。</small>
                 </span>
               </label>
 
               <label class="check-field schedule-toggle field-wide">
                 <input id="scheduleEnabled" name="schedule_enabled" type="checkbox">
                 <span>
-                  <strong>定时入会并录制</strong>
-                  <small>设置会议时间和提前量，到点后服务器会自动进入会议并开始录制。</small>
+                  <strong>定时执行</strong>
+                  <small id="scheduleDescription">设置会议时间和提前量，到点后服务器会自动进入会议并开始录制。</small>
                 </span>
               </label>
 
@@ -168,7 +200,7 @@
                 <p id="schedulePreview" class="schedule-preview">请选择会议时间。</p>
               </div>
 
-              <details class="advanced-options">
+              <details id="advancedOptions" class="advanced-options">
                 <summary>入会与诊断选项</summary>
                 <div class="form-grid advanced-grid">
                   <label class="field">
@@ -179,6 +211,14 @@
                     <span>会议密码</span>
                     <input id="password" name="password" type="password" autocomplete="off"
                            placeholder="链接含 pwd 时无需填写">
+                    <small id="passwordHint">链接含 pwd 时无需填写。</small>
+                  </label>
+                  <label id="clearPasswordField" class="check-field field-wide" hidden>
+                    <input id="clearSchedulePassword" name="clear_schedule_password" type="checkbox">
+                    <span>
+                      <strong>清除已保存的单独会议密码</strong>
+                      <small>只有修改任务时可用；不勾选且密码留空会保留服务器中的原密码。</small>
+                    </span>
                   </label>
                   <label class="check-field field-wide">
                     <input id="debug" name="debug" type="checkbox" checked>
@@ -191,7 +231,7 @@
               </details>
 
               <button id="startButton" class="button button-primary button-large" type="submit">
-                <span aria-hidden="true">●</span> 开始录制
+                <span aria-hidden="true">●</span> 开始参会并录制
               </button>
             </form>
           </section>
@@ -202,11 +242,12 @@
             <div class="card-heading">
               <div>
                 <p class="section-kicker">ZOOM SESSION</p>
-                <h2 id="authHeading">登录态</h2>
+                <h2 id="authHeading">身份验证</h2>
               </div>
               <span id="authBadge" class="badge badge-neutral">读取中</span>
             </div>
 
+            <h3 class="auth-method-title">Cookie 登录态</h3>
             <div id="authStatus" class="auth-status" aria-live="polite">
               <span class="auth-icon" aria-hidden="true">◇</span>
               <div><strong>正在检查</strong><p>读取服务器 Cookie 状态…</p></div>
@@ -224,8 +265,34 @@
               <button id="authDelete" class="button button-text-danger" type="button" disabled>删除服务器登录态</button>
             </div>
 
+            <div class="auth-method-divider" aria-hidden="true"></div>
+
+            <div class="auth-method-heading">
+              <h3 class="auth-method-title">账号密码自动登录</h3>
+              <span id="credentialBadge" class="badge badge-neutral">读取中</span>
+            </div>
+            <div id="credentialStatus" class="auth-status" aria-live="polite">
+              <span class="auth-icon" aria-hidden="true">◇</span>
+              <div><strong>正在检查</strong><p>读取服务器账号密码配置…</p></div>
+            </div>
+
+            <form id="credentialForm" class="credential-form" autocomplete="off">
+              <label class="field" for="zoomAccount">
+                <span>Zoom 账号</span>
+                <input id="zoomAccount" name="zoom-account" type="text" maxlength="256" placeholder="邮箱、Zoom Mail 或手机号" autocomplete="off" disabled required>
+              </label>
+              <label class="field" for="zoomPassword">
+                <span>Zoom 密码</span>
+                <input id="zoomPassword" name="zoom-password" type="password" maxlength="1024" placeholder="仅用于服务器自动登录" autocomplete="new-password" disabled required>
+              </label>
+              <div class="stacked-actions">
+                <button id="credentialSave" class="button button-secondary" type="submit" disabled>保存或替换账号密码</button>
+                <button id="credentialDelete" class="button button-text-danger" type="button" disabled>删除账号密码</button>
+              </div>
+            </form>
+
             <p class="security-note">
-              Cookie 等同于账号凭据。请仅通过 HTTPS 上传，并在导入后删除本地导出文件。
+              两种方式可同时使用：先尝试 Cookie，失效后才自动填写账号密码。凭据仅允许通过 HTTPS 管理，并以 0600 权限保存在服务器；验证码、MFA 与第三方登录需要人工处理。
             </p>
           </section>
 
@@ -276,6 +343,6 @@
   </div>
 
   <div id="toastRegion" class="toast-region" aria-live="polite" aria-atomic="true"></div>
-  <script src="/assets/app.js" defer></script>
+  <script src="/assets/app.js?v={{APP_VERSION}}" defer></script>
 </body>
 </html>

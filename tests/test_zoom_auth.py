@@ -11,10 +11,15 @@ APP_DIR = Path(__file__).resolve().parents[1] / "app"
 sys.path.insert(0, str(APP_DIR))
 
 from zoom_auth import (  # noqa: E402
+    cookie_expiration_summary,
+    delete_zoom_credentials,
     delete_zoom_cookies,
+    load_zoom_credentials,
     normalize_cookie_export,
+    save_zoom_credentials,
     save_zoom_cookies,
     validate_zoom_join_url,
+    zoom_credential_status,
     zoom_cookie_status,
 )
 
@@ -45,6 +50,35 @@ class ZoomUrlTests(unittest.TestCase):
                     validate_zoom_join_url(url)
 
 class CookieNormalizationTests(unittest.TestCase):
+    def test_expiration_summary_is_aggregate_only(self):
+        now = 1_700_000_000
+        cookies = [
+            {
+                "name": "sensitive-session-name",
+                "value": "sensitive-session-value",
+                "domain": ".zoom.us",
+            },
+            {
+                "name": "sensitive-persistent-name",
+                "value": "sensitive-persistent-value",
+                "domain": ".zoom.us",
+                "expires": now + 3600,
+            },
+        ]
+
+        summary = cookie_expiration_summary(cookies, now=now)
+        rendered = json.dumps(summary)
+
+        self.assertEqual(summary["session_cookie_count"], 1)
+        self.assertEqual(summary["persistent_cookie_count"], 1)
+        self.assertIsNotNone(summary["earliest_expiration"])
+        self.assertEqual(
+            summary["earliest_expiration"],
+            summary["latest_expiration"],
+        )
+        self.assertNotIn("sensitive-session-name", rendered)
+        self.assertNotIn("sensitive-session-value", rendered)
+
     def test_cookie_editor_fields_are_normalized(self):
         future = time.time() + 3600
         cookies, counts = normalize_cookie_export([
@@ -137,6 +171,51 @@ class CookieNormalizationTests(unittest.TestCase):
 
             self.assertTrue(delete_zoom_cookies(path))
             self.assertFalse(zoom_cookie_status(path)["configured"])
+
+
+class CredentialStorageTests(unittest.TestCase):
+    def test_credentials_are_persisted_but_never_returned_by_status(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "zoom-credentials.json"
+            secret_account = "demo@example.invalid"
+            secret_password = "test-password-not-a-real-secret"
+
+            returned = save_zoom_credentials(
+                {"account": secret_account, "password": secret_password},
+                path,
+            )
+            loaded = load_zoom_credentials(path)
+            status = zoom_credential_status(path)
+            rendered = json.dumps({"returned": returned, "status": status})
+
+            self.assertEqual(loaded["account"], secret_account)
+            self.assertEqual(loaded["password"], secret_password)
+            self.assertTrue(status["configured"])
+            self.assertTrue(status["valid"])
+            self.assertNotIn(secret_account, rendered)
+            self.assertNotIn(secret_password, rendered)
+            if os.name == "posix":
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+            self.assertTrue(delete_zoom_credentials(path))
+            self.assertFalse(zoom_credential_status(path)["configured"])
+
+    def test_invalid_credentials_do_not_replace_existing_file(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "zoom-credentials.json"
+            save_zoom_credentials(
+                {"account": "demo@example.invalid", "password": "keep-me"},
+                path,
+            )
+            original = path.read_bytes()
+
+            with self.assertRaisesRegex(ValueError, "请输入 Zoom 密码"):
+                save_zoom_credentials(
+                    {"account": "replacement@example.invalid", "password": ""},
+                    path,
+                )
+
+            self.assertEqual(path.read_bytes(), original)
 
 
 if __name__ == "__main__":

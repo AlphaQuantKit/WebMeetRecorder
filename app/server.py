@@ -15,14 +15,24 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
+from cookie_keepalive import ZoomCookieKeepalive
+from media_store import (
+    RecordingNotFoundError,
+    RecordingPathError,
+    delete_recording_file,
+)
 from recorder import ZoomRecorder, _display_pool
 from scheduler import ScheduleStore, iso_utc, utc_now
 from tls_server import ThreadedTLSHTTPServer
 from zoom_auth import (
+    MAX_CREDENTIAL_UPLOAD_BYTES,
     MAX_COOKIE_UPLOAD_BYTES,
+    delete_zoom_credentials,
     delete_zoom_cookies,
+    save_zoom_credentials,
     save_zoom_cookies,
     validate_zoom_join_url,
+    zoom_credential_status,
     zoom_cookie_status,
 )
 
@@ -105,6 +115,7 @@ class Manager:
             "duration": "0m00s",
             "size": "—",
             "format": None,
+            "mode": "record",
             "auto_stop_on_end": True,
             "meeting_end_detected": False,
             "failure_screenshot": None,
@@ -136,11 +147,12 @@ class Manager:
         debug: bool,
         recording_format: str,
         auto_stop_on_end: bool = True,
+        task_mode: str = "record",
     ):
         async with self.lock:
             if self.task and not self.task.done():
                 raise RuntimeError(
-                    "已有录制任务正在运行"
+                    "已有会议任务正在运行"
                 )
 
             recording_format = (
@@ -150,44 +162,79 @@ class Manager:
                 raise ValueError(
                     "录制格式只支持 MKV 或 MP4"
                 )
+            task_mode = task_mode.strip().lower()
+            if task_mode not in {"record", "attend"}:
+                raise ValueError(
+                    "任务模式只支持参会并录制或仅参会"
+                )
+            recording_enabled = task_mode == "record"
 
             number, display, sink = (
                 await _display_pool.acquire()
             )
             self.display_num = number
 
-            async def started(filename: str):
-                self.set(
-                    status="recording",
-                    message="录制中",
-                    output=str(
+            async def started(filename: str | None):
+                values = {
+                    "status": (
+                        "recording"
+                        if recording_enabled
+                        else "attending"
+                    ),
+                    "message": (
+                        "已进入会议，正在录制"
+                        if recording_enabled
+                        else "已进入会议，仅参会中"
+                    ),
+                    "output": None,
+                }
+                if filename:
+                    values["output"] = str(
                         Path(filename).relative_to(
                             RECORDINGS
                         )
-                    ),
-                )
+                    )
+                self.set(**values)
 
             async def stopped(
-                filename: str,
+                filename: str | None,
                 duration: str,
                 size: str,
                 auto_ended: bool = False,
             ):
-                self.set(
-                    status="completed",
-                    message=(
-                        "会议自动结束"
-                        if auto_ended
-                        else "已手动停止"
-                    ),
-                    output=str(
-                        Path(filename).relative_to(
-                            RECORDINGS
+                if recording_enabled:
+                    if auto_ended:
+                        message = (
+                            "会议自动结束，录像已保存"
+                            if filename
+                            else "会议自动结束，未生成录像文件"
                         )
-                    ),
+                    else:
+                        message = (
+                            "已手动停止并保存录像"
+                            if filename
+                            else "任务已手动停止，未生成录像文件"
+                        )
+                else:
+                    message = (
+                        "会议自动结束，参会任务已完成"
+                        if auto_ended
+                        else "仅参会任务已手动停止"
+                    )
+                values = dict(
+                    status="completed",
+                    message=message,
+                    output=None,
                     duration=duration,
                     size=size,
                 )
+                if filename:
+                    values["output"] = str(
+                        Path(filename).relative_to(
+                            RECORDINGS
+                        )
+                    )
+                self.set(**values)
 
             async def failed(message: str):
                 values = dict(
@@ -217,10 +264,14 @@ class Manager:
 
             async def meeting_ended(reason: str):
                 self.set(
-                    status="recording",
+                    status=(
+                        "recording"
+                        if recording_enabled
+                        else "attending"
+                    ),
                     message=(
                         "检测到会议结束，自动停止已关闭；"
-                        "请在确认后手动停止录制"
+                        "请在确认后手动停止任务"
                     ),
                     meeting_end_detected=True,
                 )
@@ -243,6 +294,7 @@ class Manager:
                 debug=debug,
                 recording_format=recording_format,
                 auto_stop_on_end=auto_stop_on_end,
+                recording_enabled=recording_enabled,
                 on_started=started,
                 on_stopped=stopped,
                 on_error=failed,
@@ -252,14 +304,19 @@ class Manager:
 
             self.set(
                 status="starting",
-                message="正在启动浏览器并加入会议",
+                message=(
+                    "正在启动浏览器，入会后开始录制"
+                    if recording_enabled
+                    else "正在启动浏览器并加入会议（不录制）"
+                ),
                 url=url,
                 name=recording_name or "自动命名",
                 output=None,
                 duration="0m00s",
                 size="—",
                 debug=debug,
-                format=recording_format,
+                format=(recording_format if recording_enabled else None),
+                mode=task_mode,
                 auto_stop_on_end=auto_stop_on_end,
                 meeting_end_detected=False,
                 failure_screenshot=None,
@@ -279,7 +336,7 @@ class Manager:
             await self.recorder.record(url)
 
         except Exception as exc:
-            log.exception("录制任务异常")
+            log.exception("会议任务异常")
             self.set(
                 status="error",
                 message=str(exc),
@@ -299,11 +356,12 @@ class Manager:
                 "starting",
                 "waiting",
                 "recording",
+                "attending",
                 "stopping",
             }:
                 self.set(
                     status="completed",
-                    message="录制任务已结束",
+                    message="会议任务已结束",
                 )
 
     async def stop(self):
@@ -314,12 +372,12 @@ class Manager:
                 or not self.recorder
             ):
                 raise RuntimeError(
-                    "当前没有正在运行的录制任务"
+                    "当前没有正在运行的会议任务"
                 )
 
             self.set(
                 status="stopping",
-                message="正在停止录制",
+                message="正在停止会议任务",
             )
 
             await self.recorder.stop()
@@ -333,13 +391,14 @@ class Manager:
                 or not self.recorder
             ):
                 raise RuntimeError(
-                    "当前没有可截屏的录制任务"
+                    "当前没有可截屏的会议任务"
                 )
             return await self.recorder.capture_live_screenshot()
 
 
 manager = Manager()
 schedule_store = ScheduleStore()
+cookie_keepalive = ZoomCookieKeepalive()
 event_loop = asyncio.new_event_loop()
 
 
@@ -390,24 +449,31 @@ async def run_schedule_loop():
             schedule_store.update(
                 schedule_id,
                 status="running",
-                message="已到提前入会时间，正在启动录制",
+                message=(
+                    "已到提前入会时间，正在启动录制"
+                    if due.get("mode", "record") == "record"
+                    else "已到提前入会时间，正在加入会议（不录制）"
+                ),
                 started_at=iso_utc(utc_now()),
             )
             log.info(
-                "Starting scheduled recording %s for %s",
+                "Starting scheduled meeting task %s for %s",
                 schedule_id,
                 due["start_at"],
             )
 
             try:
                 await manager.start(
-                    due["url"],
-                    due.get("name", ""),
-                    due.get("guest_name", DEFAULT_GUEST),
-                    due.get("password", ""),
-                    bool(due.get("debug", True)),
-                    due.get("format", "mkv"),
-                    bool(due.get("auto_stop_on_end", True)),
+                    url=due["url"],
+                    name=due.get("name", ""),
+                    guest=due.get("guest_name", DEFAULT_GUEST),
+                    password=due.get("password", ""),
+                    debug=bool(due.get("debug", True)),
+                    recording_format=due.get("format", "mkv"),
+                    auto_stop_on_end=bool(
+                        due.get("auto_stop_on_end", True)
+                    ),
+                    task_mode=due.get("mode", "record"),
                 )
                 task = manager.task
                 if task:
@@ -417,21 +483,21 @@ async def run_schedule_loop():
                 schedule_store.update(
                     schedule_id,
                     status="error" if failed else "completed",
-                    message=state.get("message") or "录制任务已结束",
+                    message=state.get("message") or "会议任务已结束",
                     output=state.get("output"),
                     finished_at=iso_utc(utc_now()),
                 )
             except Exception as exc:
                 message = str(exc)
-                if "已有录制任务" in message:
+                if "已有会议任务" in message:
                     schedule_store.update(
                         schedule_id,
                         status="scheduled",
-                        message="录制器忙，空闲后将自动执行",
+                        message="任务执行器忙，空闲后将自动执行",
                     )
                 else:
                     log.exception(
-                        "Scheduled recording %s failed",
+                        "Scheduled meeting task %s failed",
                         schedule_id,
                     )
                     schedule_store.update(
@@ -596,6 +662,50 @@ class Handler(BaseHTTPRequestHandler):
             raw.decode("utf-8")
         )
 
+    def schedule_fields(self, payload):
+        try:
+            advance_minutes = int(
+                payload.get("advance_minutes", 0)
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                "提前入会时间必须是整数分钟"
+            ) from exc
+        return {
+            "url": check_url(
+                str(payload.get("url", ""))
+            ),
+            "start_at": str(
+                payload.get("start_at", "")
+            ),
+            "advance_minutes": advance_minutes,
+            "name": clean_name(
+                str(payload.get("name", ""))
+            ),
+            "guest_name": (
+                str(
+                    payload.get(
+                        "guest_name",
+                        DEFAULT_GUEST,
+                    )
+                ).strip()[:80]
+                or DEFAULT_GUEST
+            ),
+            "password": str(
+                payload.get("password", "")
+            ).strip(),
+            "debug": bool(payload.get("debug", True)),
+            "recording_format": str(
+                payload.get("format", "mkv")
+            ),
+            "auto_stop_on_end": bool(
+                payload.get("auto_stop_on_end", True)
+            ),
+            "task_mode": str(
+                payload.get("mode", "record")
+            ),
+        }
+
     def do_GET(self):
         parsed = urlparse(self.path)
 
@@ -640,12 +750,24 @@ class Handler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/auth/status":
             auth_status = zoom_cookie_status()
+            auth_status["keepalive"] = cookie_keepalive.status()
             auth_status["secure_transport"] = (
                 self.secure_auth_transport()
             )
             self.send_json(
                 200,
                 auth_status,
+            )
+            return
+
+        if parsed.path == "/api/auth/credentials/status":
+            credential_status = zoom_credential_status()
+            credential_status["secure_transport"] = (
+                self.secure_auth_transport()
+            )
+            self.send_json(
+                200,
+                credential_status,
             )
             return
 
@@ -699,21 +821,24 @@ class Handler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/recordings":
             items = []
-
-            files = sorted(
-                [
-                    file
-                    for pattern in ("*.mkv", "*.mp4")
-                    for file in RECORDINGS.rglob(pattern)
-                ],
-                key=lambda item: (
-                    item.stat().st_mtime
-                ),
+            files = []
+            for pattern in ("*.mkv", "*.mp4"):
+                for file in RECORDINGS.rglob(pattern):
+                    try:
+                        resolved = file.resolve()
+                        resolved.relative_to(RECORDINGS)
+                        stat_result = resolved.stat()
+                    except (FileNotFoundError, OSError, ValueError):
+                        # A concurrent deletion must not break the whole list.
+                        continue
+                    files.append((file, stat_result))
+            files.sort(
+                key=lambda item: item[1].st_mtime,
                 reverse=True,
             )
 
-            for file in files:
-                size = file.stat().st_size
+            for file, stat_result in files:
+                size = stat_result.st_size
 
                 if size >= 1024 ** 3:
                     size_text = (
@@ -737,7 +862,7 @@ class Handler(BaseHTTPRequestHandler):
                     "size": size_text,
                     "format": file.suffix.lstrip(".").lower(),
                     "modified_at": datetime.fromtimestamp(
-                        file.stat().st_mtime
+                        stat_result.st_mtime
                     ).astimezone().isoformat(timespec="seconds"),
                 })
 
@@ -857,7 +982,39 @@ class Handler(BaseHTTPRequestHandler):
                     MAX_COOKIE_UPLOAD_BYTES
                 )
                 result = save_zoom_cookies(payload)
+                cookie_keepalive.notify_cookie_changed(event_loop)
                 result.update(zoom_cookie_status())
+                result["keepalive"] = cookie_keepalive.status()
+                result["secure_transport"] = True
+                self.send_json(200, result)
+                return
+
+            if self.path == "/api/auth/credentials":
+                if not self.secure_auth_transport():
+                    self.send_json(
+                        403,
+                        {
+                            "error": (
+                                "账号密码仅允许通过 HTTPS 保存；"
+                                "请使用 TLS 或可信 HTTPS 反向代理"
+                            )
+                        },
+                    )
+                    return
+                content_type = self.headers.get(
+                    "Content-Type",
+                    "",
+                ).split(";", 1)[0].strip().lower()
+                if content_type != "application/json":
+                    self.send_json(
+                        415,
+                        {"error": "仅接受 application/json"},
+                    )
+                    return
+                payload = self.read_json(
+                    MAX_CREDENTIAL_UPLOAD_BYTES
+                )
+                result = save_zoom_credentials(payload)
                 result["secure_transport"] = True
                 self.send_json(200, result)
                 return
@@ -865,44 +1022,8 @@ class Handler(BaseHTTPRequestHandler):
             payload = self.read_json()
 
             if self.path == "/api/schedules":
-                try:
-                    advance_minutes = int(
-                        payload.get("advance_minutes", 0)
-                    )
-                except (TypeError, ValueError) as exc:
-                    raise ValueError(
-                        "提前入会时间必须是整数分钟"
-                    ) from exc
                 result = schedule_store.create(
-                    url=check_url(
-                        str(payload.get("url", ""))
-                    ),
-                    start_at=str(
-                        payload.get("start_at", "")
-                    ),
-                    advance_minutes=advance_minutes,
-                    name=clean_name(
-                        str(payload.get("name", ""))
-                    ),
-                    guest_name=(
-                        str(
-                            payload.get(
-                                "guest_name",
-                                DEFAULT_GUEST,
-                            )
-                        ).strip()[:80]
-                        or DEFAULT_GUEST
-                    ),
-                    password=str(
-                        payload.get("password", "")
-                    ).strip(),
-                    debug=bool(payload.get("debug", True)),
-                    recording_format=str(
-                        payload.get("format", "mkv")
-                    ),
-                    auto_stop_on_end=bool(
-                        payload.get("auto_stop_on_end", True)
-                    ),
+                    **self.schedule_fields(payload)
                 )
                 self.send_json(201, result)
                 return
@@ -911,7 +1032,7 @@ class Handler(BaseHTTPRequestHandler):
                 future = (
                     asyncio.run_coroutine_threadsafe(
                         manager.start(
-                            check_url(
+                            url=check_url(
                                 str(
                                     payload.get(
                                         "url",
@@ -919,40 +1040,46 @@ class Handler(BaseHTTPRequestHandler):
                                     )
                                 )
                             ),
-                            str(
+                            name=str(
                                 payload.get(
                                     "name",
                                     "",
                                 )
                             ),
-                            str(
+                            guest=str(
                                 payload.get(
                                     "guest_name",
                                     DEFAULT_GUEST,
                                 )
                             ),
-                            str(
+                            password=str(
                                 payload.get(
                                     "password",
                                     "",
                                 )
                             ),
-                            bool(
+                            debug=bool(
                                 payload.get(
                                     "debug",
                                     True,
                                 )
                             ),
-                            str(
+                            recording_format=str(
                                 payload.get(
                                     "format",
                                     "mkv",
                                 )
                             ),
-                            bool(
+                            auto_stop_on_end=bool(
                                 payload.get(
                                     "auto_stop_on_end",
                                     True,
+                                )
+                            ),
+                            task_mode=str(
+                                payload.get(
+                                    "mode",
+                                    "record",
                                 )
                             ),
                         ),
@@ -1000,6 +1127,46 @@ class Handler(BaseHTTPRequestHandler):
                 {"error": str(exc)},
             )
 
+    def do_PUT(self):
+        if not self.authenticated():
+            return
+
+        parsed = urlparse(self.path)
+        if parsed.path != "/api/schedules":
+            self.send_json(
+                404,
+                {"error": "Not found"},
+            )
+            return
+
+        schedule_id = parse_qs(
+            parsed.query
+        ).get("id", [""])[0].strip()
+        if not re.fullmatch(r"[a-f0-9]{12}", schedule_id):
+            self.send_json(
+                400,
+                {"error": "定时任务 ID 无效"},
+            )
+            return
+
+        try:
+            payload = self.read_json()
+            fields = self.schedule_fields(payload)
+            result = schedule_store.edit(
+                schedule_id,
+                clear_password=bool(
+                    payload.get("clear_password", False)
+                ),
+                **fields,
+            )
+            self.send_json(200, result)
+        except KeyError as exc:
+            self.send_json(404, {"error": str(exc.args[0])})
+        except RuntimeError as exc:
+            self.send_json(409, {"error": str(exc)})
+        except Exception as exc:
+            self.send_json(400, {"error": str(exc)})
+
     def do_DELETE(self):
         if not self.authenticated():
             return
@@ -1025,7 +1192,68 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(409, {"error": str(exc)})
             return
 
-        if parsed.path != "/api/auth/cookies":
+        if parsed.path == "/api/recordings":
+            requested = parse_qs(
+                parsed.query
+            ).get("path", [""])[0]
+            state = manager.get()
+            active_output = None
+            if state.get("active"):
+                active_output = state.get("output")
+                recorder = manager.recorder
+                recorder_output = getattr(
+                    recorder,
+                    "output_path",
+                    None,
+                )
+                if recorder_output:
+                    try:
+                        active_output = str(
+                            Path(recorder_output).resolve().relative_to(
+                                RECORDINGS
+                            )
+                        )
+                    except (OSError, ValueError):
+                        pass
+
+            try:
+                deleted_path = delete_recording_file(
+                    RECORDINGS,
+                    requested,
+                    active_output=active_output,
+                )
+                if (
+                    not state.get("active")
+                    and state.get("output") == deleted_path
+                ):
+                    manager.set(
+                        output=None,
+                        size="—",
+                        message="录像文件已删除",
+                    )
+                log.info("Recording deleted: %s", deleted_path)
+                self.send_json(
+                    200,
+                    {
+                        "deleted": True,
+                        "path": deleted_path,
+                    },
+                )
+            except RecordingPathError as exc:
+                self.send_json(400, {"error": str(exc)})
+            except RecordingNotFoundError as exc:
+                self.send_json(404, {"error": str(exc)})
+            except RuntimeError as exc:
+                self.send_json(409, {"error": str(exc)})
+            except OSError:
+                log.exception("Could not delete recording")
+                self.send_json(500, {"error": "录像文件删除失败"})
+            return
+
+        if parsed.path not in {
+            "/api/auth/cookies",
+            "/api/auth/credentials",
+        }:
             self.send_json(
                 404,
                 {"error": "Not found"},
@@ -1039,8 +1267,14 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
 
-        delete_zoom_cookies()
-        auth_status = zoom_cookie_status()
+        if parsed.path == "/api/auth/cookies":
+            delete_zoom_cookies()
+            cookie_keepalive.notify_cookie_deleted(event_loop)
+            auth_status = zoom_cookie_status()
+            auth_status["keepalive"] = cookie_keepalive.status()
+        else:
+            delete_zoom_credentials()
+            auth_status = zoom_credential_status()
         auth_status["secure_transport"] = True
         self.send_json(
             200,
@@ -1079,6 +1313,12 @@ if __name__ == "__main__":
 
     asyncio.run_coroutine_threadsafe(
         run_schedule_loop(),
+        event_loop,
+    )
+    asyncio.run_coroutine_threadsafe(
+        cookie_keepalive.run(
+            lambda: bool(manager.get()["active"])
+        ),
         event_loop,
     )
 
