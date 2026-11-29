@@ -20,6 +20,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 \
     python3-pip \
     # Playwright system deps
+    libatomic1 \
     libnss3 \
     libatk1.0-0 \
     libatk-bridge2.0-0 \

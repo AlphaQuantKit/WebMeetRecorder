@@ -1554,6 +1554,28 @@ class ZoomRecorder:
                     continue
         return None
 
+    async def _zoom_join_form_visible(self, page: Page) -> bool:
+        """True while a Web Client join form is still waiting to be submitted.
+
+        The logged-in PWA sometimes keeps the "Enter Meeting Info" form on
+        screen; declaring the client ready at that point makes the recorder
+        wait for meeting audio that can never arrive.
+        """
+        if "/join" not in urlparse(page.url).path.lower():
+            return False
+        for selector in (
+            'input[type="text"]',
+            'input[type="password"]',
+            'input[placeholder*="name" i]',
+        ):
+            try:
+                field = page.locator(selector).first
+                if await field.count() > 0 and await field.is_visible():
+                    return True
+            except Exception:
+                continue
+        return False
+
     async def _zoom_ready(self, page: Page, page_text: str) -> bool:
         ready_phrases = (
             "join audio by computer",
@@ -1615,6 +1637,11 @@ class ZoomRecorder:
             'input[placeholder="您的姓名"]',
             "input#inputname",
             'input[data-testid*="name"]',
+            'input[aria-label*="name" i]',
+            'input[name="name"]',
+            'input[id*="name" i]',
+            'label:has-text("Your Name") ~ input',
+            'label:has-text("您的姓名") ~ input',
         )
 
         while time.monotonic() < deadline and not self._stop_event.is_set():
@@ -1733,6 +1760,32 @@ class ZoomRecorder:
                     except Exception:
                         continue
 
+                # The logged-in Web Client PWA join page ("Enter Meeting Info")
+                # labels its name input without any of the placeholders above;
+                # on a /join page the only visible text input is the name field.
+                if (
+                    not prejoin_visible
+                    and "/join" in urlparse(page.url).path.lower()
+                ):
+                    try:
+                        field = page.locator('input[type="text"]').first
+                        if await field.count() > 0 and await field.is_visible():
+                            await self._screenshot(
+                                page,
+                                "before_display_name_fill_generic",
+                            )
+                            await field.fill(self.guest_name)
+                            await self._debug_after_operation(
+                                page,
+                                "after_display_name_fill_generic",
+                            )
+                            prejoin_visible = True
+                            logger.info(
+                                "Zoom display-name field filled (generic)",
+                            )
+                    except Exception:
+                        pass
+
                 if prejoin_visible:
                     for label in ("Mute", "Stop Video"):
                         try:
@@ -1795,6 +1848,7 @@ class ZoomRecorder:
                 "/wc/" in urlparse(page.url).path.lower()
                 and not prejoin_visible
                 and (deadline - time.monotonic()) < 52
+                and not await self._zoom_join_form_visible(page)
             ):
                 logger.info("Zoom web client loaded: %s", page.url)
                 break
